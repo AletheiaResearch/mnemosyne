@@ -22,6 +22,10 @@ func BuildRecords(path, fullName string, skipName bool, identity, entity, manual
 	if err != nil {
 		return Report{}, nil, nil, nil, err
 	}
+	fileSHA256, err := FileSHA256(path)
+	if err != nil {
+		return Report{}, nil, nil, nil, err
+	}
 
 	statements := &config.ReviewerStatements{
 		IdentityScan:    identity,
@@ -43,6 +47,7 @@ func BuildRecords(path, fullName string, skipName bool, identity, entity, manual
 		FullNameMatches:   report.NameScan.Count,
 		ManualSampleCount: report.ManualSampleCount,
 		FileSize:          info.Size(),
+		FileSHA256:        fileSHA256,
 	}
 	return report, statements, verification, lastAttest, nil
 }

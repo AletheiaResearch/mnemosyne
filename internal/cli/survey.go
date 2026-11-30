@@ -29,7 +29,7 @@ func newSurveyCommand(rt *runtime) *cobra.Command {
 				detected = append(detected, groupings...)
 			}
 
-			identity, _ := publish.DetectIdentity()
+			identity, _ := publish.DetectIdentity(cmd.Context())
 			cfg.RefreshPhase(identity.Username != "")
 			if err := saveConfig(rt.configPath, cfg); err != nil {
 				rt.logger.Warn("save settings", "error", err)

@@ -107,19 +107,27 @@ func newExtractCommand(rt *runtime) *cobra.Command {
 				return err
 			}
 
-			file, err := os.Create(output)
+			tmpFile, err := os.CreateTemp(filepath.Dir(output), ".mnemosyne-*.tmp")
 			if err != nil {
 				return err
 			}
-			defer file.Close()
+			tmpPath := tmpFile.Name()
+			committed := false
+			defer func() {
+				if tmpFile != nil {
+					_ = tmpFile.Close()
+				}
+				if !committed {
+					_ = os.Remove(tmpPath)
+				}
+			}()
 
 			pipeline, err := redact.FromConfigWithOptions(cfg, redact.Options{VerifySecrets: verifySecrets})
 			if err != nil {
 				return err
 			}
 
-			writer := bufio.NewWriter(file)
-			defer writer.Flush()
+			writer := bufio.NewWriter(tmpFile)
 
 			summary := extractSummary{
 				OutputPath:  output,
@@ -182,6 +190,18 @@ func newExtractCommand(rt *runtime) *cobra.Command {
 			if err := writer.Flush(); err != nil {
 				return err
 			}
+			if err := tmpFile.Sync(); err != nil {
+				return err
+			}
+			if err := tmpFile.Close(); err != nil {
+				tmpFile = nil
+				return err
+			}
+			tmpFile = nil
+			if err := os.Rename(tmpPath, output); err != nil {
+				return err
+			}
+			committed = true
 
 			lastExtract := &config.LastExtract{
 				Timestamp:           time.Now().UTC().Format(time.RFC3339),
@@ -212,7 +232,7 @@ func newExtractCommand(rt *runtime) *cobra.Command {
 			cfg.PublicationAttestation = ""
 			cfg.PhaseMarker = config.PhasePendingReview
 			if err := saveConfig(rt.configPath, cfg); err != nil {
-				rt.logger.Warn("save settings", "error", err)
+				return err
 			}
 
 			return printJSON(cmd.OutOrStdout(), summary)
@@ -512,9 +532,7 @@ func extractBucket(
 				}
 				err := selection.src.Extract(ctx, selection.grouping, extractCtx, func(record schema.Record) error {
 					if args.suppressReasoning {
-						for idx := range record.Turns {
-							record.Turns[idx].Reasoning = ""
-						}
+						stripRecordReasoning(&record)
 					}
 					// Capture the source path before ApplyRecord's path
 					// anonymizer rewrites it (Provenance is a pointer, so
@@ -641,4 +659,22 @@ func extractionConcurrency(selections int) int {
 		n = min(n, selections)
 	}
 	return n
+}
+
+// stripRecordReasoning clears Reasoning on every turn, drops turns that become
+// content-less as a result (reasoning-only thinking turns), and recomputes turn
+// and tool-call counts in Usage so schema.ValidateRecord accepts the record.
+func stripRecordReasoning(record *schema.Record) {
+	kept := make([]schema.Turn, 0, len(record.Turns))
+	for _, turn := range record.Turns {
+		turn.Reasoning = ""
+		if turn.Text == "" && len(turn.ToolCalls) == 0 && len(turn.Attachments) == 0 {
+			continue
+		}
+		kept = append(kept, turn)
+	}
+	record.Turns = kept
+	record.Usage.UserTurns = source.CountTurns(record.Turns, "user")
+	record.Usage.AssistantTurns = source.CountTurns(record.Turns, "assistant")
+	record.Usage.ToolCalls = source.CountToolCalls(record.Turns)
 }

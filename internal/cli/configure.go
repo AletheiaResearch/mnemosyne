@@ -119,14 +119,5 @@ func newConfigureCommand(rt *runtime) *cobra.Command {
 	cmd.Flags().StringVar(&chatTemplateEOSToken, "chat-template-eos-token", "", "default EOS token supplied to chat templates")
 	cmd.Flags().BoolVar(&chatTemplateAddGenerationPrompt, "chat-template-add-generation-prompt", false, "default value of the add_generation_prompt flag for chat templates")
 	cmd.Flags().BoolVar(&chatTemplateClear, "chat-template-clear", false, "clear persisted chat template defaults")
-	cmd.ValidArgsFunction = func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-		return []string{
-			string(config.PhaseInitial),
-			string(config.PhasePreparing),
-			string(config.PhasePendingReview),
-			string(config.PhaseCleared),
-			string(config.PhaseFinalized),
-		}, cobra.ShellCompDirectiveNoFileComp
-	}
 	return cmd
 }

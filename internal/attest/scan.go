@@ -2,6 +2,9 @@ package attest
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -60,15 +63,10 @@ func ScanFile(path string, fullName string, skipName bool) (Report, error) {
 			}
 		}
 
-		lineFindings := redact.Findings{}
-		pipeline.ScanText(line, &lineFindings)
-		findings.EmailCount += lineFindings.EmailCount
-		findings.PublicIPCount += lineFindings.PublicIPCount
-		findings.TokenCount += lineFindings.TokenCount
-		findings.Emails = appendLimit(findings.Emails, lineFindings.Emails, 20)
-		findings.PublicIPs = appendLimit(findings.PublicIPs, lineFindings.PublicIPs, 20)
-		findings.Tokens = appendLimit(findings.Tokens, lineFindings.Tokens, 20)
-		findings.HighEntropy = appendFindingLimit(findings.HighEntropy, lineFindings.HighEntropy, 15)
+		pipeline.ScanText(line, &findings)
+		if len(findings.HighEntropy) > 15 {
+			findings.HighEntropy = findings.HighEntropy[:15]
+		}
 	}
 
 	return Report{
@@ -86,24 +84,19 @@ func excerpt(input string) string {
 	return input[:157] + "..."
 }
 
-func appendLimit(dst, src []string, limit int) []string {
-	for _, item := range src {
-		if len(dst) >= limit {
-			break
-		}
-		dst = append(dst, item)
+// FileSHA256 computes the "sha256:<hex>" digest of the file at path.
+func FileSHA256(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
-	return dst
-}
+	defer file.Close()
 
-func appendFindingLimit(dst, src []redact.Finding, limit int) []redact.Finding {
-	for _, item := range src {
-		if len(dst) >= limit {
-			break
-		}
-		dst = append(dst, item)
+	sum := sha256.New()
+	if _, err := io.Copy(sum, file); err != nil {
+		return "", err
 	}
-	return dst
+	return "sha256:" + hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 func DetectFileChange(path string, size int64, attestedAt string) bool {
@@ -120,4 +113,26 @@ func DetectFileChange(path string, size int64, attestedAt string) bool {
 		}
 	}
 	return false
+}
+
+// DetectFileChangeWithHash reports whether path differs from the attested file.
+// When expectedSHA256 is populated, the file's current SHA-256 digest is
+// compared against expectedSHA256 (catching same-size / same-mtime rewrites);
+// when expectedSHA256 is empty (older configs), it falls back to DetectFileChange.
+func DetectFileChangeWithHash(path string, size int64, attestedAt, expectedSHA256 string) bool {
+	if expectedSHA256 != "" {
+		info, err := os.Stat(path)
+		if err != nil {
+			return true
+		}
+		if size > 0 && info.Size() != size {
+			return true
+		}
+		actual, err := FileSHA256(path)
+		if err != nil {
+			return true
+		}
+		return actual != expectedSHA256
+	}
+	return DetectFileChange(path, size, attestedAt)
 }
