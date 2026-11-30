@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Install Go matching the version in go.mod (falling back to the latest 1.27.x)
+# and pre-warm the Go module cache so builds and tests work immediately in orbs.
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+log() {
+  printf '[setup %s] %s\n' "$(date +%H:%M:%S)" "$*"
+}
+
+want_version=""
+if [[ -f go.mod ]]; then
+  want_version="$(awk '/^toolchain go/{sub(/^go/, "", $2); print $2; exit}' go.mod || true)"
+  if [[ -z "$want_version" ]]; then
+    want_version="$(awk '/^go /{print $2; exit}' go.mod || true)"
+  fi
+fi
+want_version="${want_version:-1.27.4}"
+# Ensure patch version is present (e.g. 1.27 -> 1.27.0)
+if [[ "$want_version" =~ ^[0-9]+\.[0-9]+$ ]]; then
+  want_version="${want_version}.0"
+fi
+
+arch="$(uname -m)"
+case "$arch" in
+  x86_64) goarch="amd64" ;;
+  aarch64|arm64) goarch="arm64" ;;
+  *) echo "unsupported arch: $arch" >&2; exit 1 ;;
+esac
+
+current_version=""
+if [[ -x /usr/local/go/bin/go ]]; then
+  current_version="$(/usr/local/go/bin/go env GOVERSION 2>/dev/null | sed 's/^go//' || true)"
+fi
+
+if [[ "$current_version" != "$want_version" ]]; then
+  tarball="go${want_version}.linux-${goarch}.tar.gz"
+  url="https://go.dev/dl/${tarball}"
+  log "Installing Go ${want_version} (${goarch}) from ${url}..."
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL "$url" -o "${tmp}/${tarball}"
+  sudo rm -rf /usr/local/go
+  sudo tar -C /usr/local -xzf "${tmp}/${tarball}"
+  rm -rf "$tmp"
+  trap - EXIT
+else
+  log "Go ${want_version} already installed"
+fi
+
+# Symlink go/gofmt into /usr/local/bin so non-login shells and subshells find them without PATH edits.
+sudo ln -sf /usr/local/go/bin/go /usr/local/bin/go
+sudo ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+
+profile_marker="# mnemosyne Go toolchain"
+for rc in "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.profile"; do
+  touch "$rc"
+  if ! grep -Fqx "$profile_marker" "$rc" 2>/dev/null; then
+    cat >> "$rc" <<'EOF'
+
+# mnemosyne Go toolchain
+export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
+EOF
+  fi
+done
+
+export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
+log "Go ready: $(go version)"
+
+if [[ -f go.mod ]]; then
+  log "Warming Go module cache..."
+  go mod download
+fi
+
+log "Setup complete"
