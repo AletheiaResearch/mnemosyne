@@ -98,9 +98,15 @@ func defaultLookups() map[string]source.SessionLookup {
 	}
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
-	db, schemaInfo, err := s.open()
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	db, schemaInfo, err := s.open(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, nil
 	}
 	defer db.Close()
@@ -110,7 +116,7 @@ from %s r
 join %s w on w.%s = r.%s
 join %s s on s.%s = w.%s
 group by r.%s, r.%s, r.%s`
-	rows, err := db.Query(sprintf(query,
+	rows, err := db.QueryContext(ctx, sprintf(query,
 		schemaInfo.repoID, schemaInfo.repoName, schemaInfo.repoRemote, schemaInfo.sessionID,
 		schemaInfo.reposTable,
 		schemaInfo.workspacesTable, schemaInfo.workspaceRepoID, schemaInfo.repoID,
@@ -134,6 +140,9 @@ group by r.%s, r.%s, r.%s`
 	}
 	rowsOut := make([]row, 0)
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var item row
 		if err := rows.Scan(&item.id, &item.label, &item.count); err != nil {
 			continue
@@ -144,6 +153,9 @@ group by r.%s, r.%s, r.%s`
 		item.label = repoDisplayName(item.label)
 		rowsOut = append(rowsOut, item)
 		totalSessions += item.count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	groupings := make([]source.Grouping, 0, len(rowsOut))
@@ -164,8 +176,14 @@ group by r.%s, r.%s, r.%s`
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, _ source.ExtractionContext, emit func(schema.Record) error) error {
-	db, schemaInfo, err := s.open()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	db, schemaInfo, err := s.open(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return nil
 	}
 	defer db.Close()
@@ -175,7 +193,7 @@ from %s s
 join %s w on s.%s = w.%s
 join %s r on w.%s = r.%s
 where r.%s = ?`
-	rows, err := db.Query(sprintf(query,
+	rows, err := db.QueryContext(ctx, sprintf(query,
 		schemaInfo.sessionID, schemaInfo.sessionAgentType, schemaInfo.sessionExternalID, schemaInfo.sessionModel, schemaInfo.sessionTitle,
 		schemaInfo.workspaceLabel, schemaInfo.workspaceCodename, schemaInfo.workspaceBranch,
 		schemaInfo.repoPath, schemaInfo.repoName, schemaInfo.repoRemote,
@@ -190,13 +208,22 @@ where r.%s = ?`
 	defer rows.Close()
 
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var sessionID, agentType, externalID, model, title, workspaceLabel, codename, branch, repoPath, repoLabel string
 		if err := rows.Scan(&sessionID, &agentType, &externalID, &model, &title, &workspaceLabel, &codename, &branch, &repoPath, &repoLabel); err != nil {
 			continue
 		}
 		label := source.FirstNonEmpty(workspaceLabel, codename)
 		record, err := s.extractSession(ctx, db, schemaInfo, sessionID, repoLabel, repoPath, label, branch, model, title, agentType, externalID)
-		if err != nil || len(record.Turns) == 0 {
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		if len(record.Turns) == 0 {
 			continue
 		}
 		record.Grouping = grouping.DisplayLabel
@@ -204,15 +231,21 @@ where r.%s = ?`
 			return err
 		}
 	}
-	return nil
+	return rows.Err()
 }
 
 func (s *Source) extractSession(ctx context.Context, db *sql.DB, schemaInfo dbSchema, sessionID, repoLabel, repoPath, workspaceLabel, branch, model, title, agentType, externalID string) (schema.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, err
+	}
 	workingDir := derivedWorkingDir(repoPath, workspaceLabel)
 	lookup := s.lookups[normalizeAgentType(agentType)]
 	externalStoreAvailable := lookup != nil && strings.TrimSpace(externalID) != ""
 	if externalStoreAvailable {
 		externalRecord, found, err := lookup.LookupSession(ctx, externalID)
+		if ctx.Err() != nil {
+			return schema.Record{}, ctx.Err()
+		}
 		if err == nil && found && len(externalRecord.Turns) > 0 {
 			return preferExternalRecord(sessionID, repoLabel, workingDir, branch, model, title, agentType, externalID, externalRecord), nil
 		}
@@ -221,7 +254,7 @@ func (s *Source) extractSession(ctx context.Context, db *sql.DB, schemaInfo dbSc
 	sentAtColumn := source.FirstNonEmpty(schemaInfo.messageSentAt, schemaInfo.messageCreatedAt)
 	createdAtColumn := source.FirstNonEmpty(schemaInfo.messageCreatedAt, schemaInfo.messageSentAt)
 	query := `select %s, %s, %s, %s, %s, %s from %s where %s = ? order by coalesce(%s, %s), %s`
-	rows, err := db.Query(sprintf(query,
+	rows, err := db.QueryContext(ctx, sprintf(query,
 		schemaInfo.messageRole, schemaInfo.messageContent, schemaInfo.messagePayload, schemaInfo.messageModel, sentAtColumn, createdAtColumn,
 		schemaInfo.sessionMessagesTable, schemaInfo.messageSessionID, sentAtColumn, createdAtColumn, createdAtColumn,
 	), sessionID)
@@ -251,6 +284,9 @@ func (s *Source) extractSession(ctx context.Context, db *sql.DB, schemaInfo dbSc
 	record.WorkingDir = workingDir
 
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return schema.Record{}, err
+		}
 		var role, content string
 		var payloadRaw sql.NullString
 		var messageModel, sentAt, createdAt sql.NullString
@@ -275,6 +311,9 @@ func (s *Source) extractSession(ctx context.Context, db *sql.DB, schemaInfo dbSc
 		record.StartedAt = source.EarliestTimestamp(record.StartedAt, turn.Timestamp)
 		record.EndedAt = source.LatestTimestamp(record.EndedAt, turn.Timestamp)
 	}
+	if err := rows.Err(); err != nil {
+		return schema.Record{}, err
+	}
 
 	record.Usage = schema.Usage{
 		UserTurns:      source.CountTurns(record.Turns, "user"),
@@ -286,12 +325,15 @@ func (s *Source) extractSession(ctx context.Context, db *sql.DB, schemaInfo dbSc
 	return record, nil
 }
 
-func (s *Source) open() (*sql.DB, dbSchema, error) {
+func (s *Source) open(ctx context.Context) (*sql.DB, dbSchema, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, dbSchema{}, err
+	}
 	db, err := source.OpenSQLite(s.dbPath)
 	if err != nil {
 		return nil, dbSchema{}, err
 	}
-	schemaInfo, err := detectSchema(db)
+	schemaInfo, err := detectSchema(ctx, db)
 	if err != nil {
 		db.Close()
 		return nil, dbSchema{}, err
@@ -305,8 +347,8 @@ func (s *Source) open() (*sql.DB, dbSchema, error) {
 // sessions, session_messages) are missing so callers can distinguish
 // "unsupported database" from a genuine IO failure. Individual column names
 // may come back empty when the field is optional in a given schema version.
-func detectSchema(db *sql.DB) (dbSchema, error) {
-	tables, err := tableColumns(db)
+func detectSchema(ctx context.Context, db *sql.DB) (dbSchema, error) {
+	tables, err := tableColumns(ctx, db)
 	if err != nil {
 		return dbSchema{}, err
 	}
@@ -360,25 +402,47 @@ func detectSchema(db *sql.DB) (dbSchema, error) {
 	return info, nil
 }
 
-func tableColumns(db *sql.DB) (map[string][]string, error) {
-	rows, err := db.Query(`select name from sqlite_master where type = 'table'`)
+func tableColumns(ctx context.Context, db *sql.DB) (map[string][]string, error) {
+	rows, err := db.QueryContext(ctx, `select name from sqlite_master where type = 'table'`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	tables := make(map[string][]string)
+	var names []string
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			continue
 		}
-		colRows, err := db.Query(`pragma table_info("` + name + `")`)
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+
+	tables := make(map[string][]string, len(names))
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		colRows, err := db.QueryContext(ctx, `pragma table_info("`+name+`")`)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			continue
 		}
 		cols := make([]string, 0)
 		for colRows.Next() {
+			if err := ctx.Err(); err != nil {
+				colRows.Close()
+				return nil, err
+			}
 			var cid int
 			var colName, colType string
 			var notNull, pk int

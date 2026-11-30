@@ -27,14 +27,17 @@ func (s *Source) Name() string {
 	return "opencode"
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	db, err := source.OpenSQLite(s.dbPath)
 	if err != nil {
 		return nil, nil
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`select coalesce(directory, ''), count(*) from session group by coalesce(directory, '')`)
+	rows, err := db.QueryContext(ctx, `select coalesce(directory, ''), count(*) from session group by coalesce(directory, '')`)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +49,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 	}
 	grouped := make(map[string]aggregate)
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var directory string
 		var count int
 		if err := rows.Scan(&directory, &count); err != nil {
@@ -53,6 +59,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 		}
 		grouped[directory] = aggregate{count: count}
 		totalSessions += count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	var fileSize int64
@@ -66,9 +75,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 		if groupID == "" {
 			groupID = source.EstimateUnknownLabel(s.Name())
 		}
-		label := groupID
+		displayLabel := groupID
 		if groupID != source.EstimateUnknownLabel(s.Name()) {
-			label = filepath.Base(groupID)
+			displayLabel = "opencode:" + filepath.Base(groupID)
 		}
 		size := int64(0)
 		if totalSessions > 0 {
@@ -76,7 +85,7 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 		}
 		groupings = append(groupings, source.Grouping{
 			ID:               groupID,
-			DisplayLabel:     "opencode:" + label,
+			DisplayLabel:     displayLabel,
 			Origin:           s.Name(),
 			EstimatedRecords: agg.count,
 			EstimatedBytes:   size,
@@ -86,35 +95,60 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, _ source.ExtractionContext, emit func(schema.Record) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	db, err := source.OpenSQLite(s.dbPath)
 	if err != nil {
 		return nil
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`select id, coalesce(directory, ''), time_created, time_updated from session`)
+	targetDir := grouping.ID
+	if targetDir == source.EstimateUnknownLabel(s.Name()) {
+		targetDir = ""
+	}
+	rows, err := db.QueryContext(ctx, `select id, coalesce(directory, ''), time_created, time_updated from session where coalesce(directory, '') = ?`, targetDir)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 
+	type sessionRow struct {
+		id        string
+		directory string
+		createdAt any
+		updatedAt any
+	}
+	var sessions []sessionRow
 	for rows.Next() {
-		var sessionID string
-		var directory string
-		var createdAt any
-		var updatedAt any
-		if err := rows.Scan(&sessionID, &directory, &createdAt, &updatedAt); err != nil {
+		if err := ctx.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		var row sessionRow
+		if err := rows.Scan(&row.id, &row.directory, &row.createdAt, &row.updatedAt); err != nil {
 			continue
 		}
-		groupID := directory
-		if groupID == "" {
-			groupID = source.EstimateUnknownLabel(s.Name())
+		sessions = append(sessions, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, sess := range sessions {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if groupID != grouping.ID {
+		record, err := s.extractSession(ctx, db, sess.id, grouping.DisplayLabel, sess.directory, sess.createdAt, sess.updatedAt)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			continue
 		}
-		record, err := s.extractSession(db, sessionID, grouping.DisplayLabel, directory, createdAt, updatedAt)
-		if err != nil || len(record.Turns) == 0 {
+		if len(record.Turns) == 0 {
 			continue
 		}
 		if err := emit(record); err != nil {
@@ -124,7 +158,10 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, _ source
 	return nil
 }
 
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, false, err
+	}
 	db, err := source.OpenSQLite(s.dbPath)
 	if err != nil {
 		return schema.Record{}, false, nil
@@ -134,20 +171,23 @@ func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Reco
 	var directory string
 	var createdAt any
 	var updatedAt any
-	if err := db.QueryRow(`select coalesce(directory, ''), time_created, time_updated from session where id = ?`, sessionID).Scan(&directory, &createdAt, &updatedAt); err != nil {
+	if err := db.QueryRowContext(ctx, `select coalesce(directory, ''), time_created, time_updated from session where id = ?`, sessionID).Scan(&directory, &createdAt, &updatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return schema.Record{}, false, nil
 		}
 		return schema.Record{}, false, err
 	}
-	record, err := s.extractSession(db, sessionID, "", directory, createdAt, updatedAt)
+	record, err := s.extractSession(ctx, db, sessionID, "", directory, createdAt, updatedAt)
 	if err != nil {
 		return schema.Record{}, false, err
 	}
 	return record, len(record.Turns) > 0, nil
 }
 
-func (s *Source) extractSession(db *sql.DB, sessionID, grouping, directory string, createdAt, updatedAt any) (schema.Record, error) {
+func (s *Source) extractSession(ctx context.Context, db *sql.DB, sessionID, grouping, directory string, createdAt, updatedAt any) (schema.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, err
+	}
 	record := schema.Record{
 		RecordID:   sessionID,
 		Origin:     s.Name(),
@@ -159,27 +199,71 @@ func (s *Source) extractSession(db *sql.DB, sessionID, grouping, directory strin
 		Turns:      make([]schema.Turn, 0),
 	}
 
-	rows, err := db.Query(`select id, data, time_created from message where session_id = ? order by time_created asc`, sessionID)
+	type messageRow struct {
+		id      string
+		raw     []byte
+		created any
+	}
+	rows, err := db.QueryContext(ctx, `select id, data, time_created from message where session_id = ? order by time_created asc`, sessionID)
 	if err != nil {
 		return record, err
 	}
-	defer rows.Close()
-
+	var messages []messageRow
 	for rows.Next() {
-		var messageID string
-		var raw []byte
-		var created any
-		if err := rows.Scan(&messageID, &raw, &created); err != nil {
+		if err := ctx.Err(); err != nil {
+			rows.Close()
+			return record, err
+		}
+		var msg messageRow
+		if err := rows.Scan(&msg.id, &msg.raw, &msg.created); err != nil {
 			continue
 		}
-		payload, err := source.DecodeJSONObject(raw)
+		messages = append(messages, msg)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return record, err
+	}
+	rows.Close()
+
+	partsByMessage := make(map[string][][]byte, len(messages))
+	partRows, err := db.QueryContext(ctx, `select p.message_id, p.data from part p join message m on p.message_id = m.id where m.session_id = ? order by p.time_created asc`, sessionID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return record, ctx.Err()
+		}
+		return record, err
+	}
+	for partRows.Next() {
+		if err := ctx.Err(); err != nil {
+			partRows.Close()
+			return record, err
+		}
+		var messageID string
+		var partRaw []byte
+		if err := partRows.Scan(&messageID, &partRaw); err != nil {
+			continue
+		}
+		partsByMessage[messageID] = append(partsByMessage[messageID], append([]byte(nil), partRaw...))
+	}
+	if err := partRows.Err(); err != nil {
+		partRows.Close()
+		return record, err
+	}
+	partRows.Close()
+
+	for _, msg := range messages {
+		if err := ctx.Err(); err != nil {
+			return record, err
+		}
+		payload, err := source.DecodeJSONObject(msg.raw)
 		if err != nil {
 			continue
 		}
 		role := source.ExtractString(payload, "role")
 		turn := schema.Turn{
 			Role:      role,
-			Timestamp: source.NormalizeTimestamp(created),
+			Timestamp: source.NormalizeTimestamp(msg.created),
 		}
 
 		if model := source.ExtractMap(payload, "model"); model != nil {
@@ -195,15 +279,7 @@ func (s *Source) extractSession(db *sql.DB, sessionID, grouping, directory strin
 			}
 		}
 
-		partRows, err := db.Query(`select data from part where message_id = ? order by time_created asc`, messageID)
-		if err != nil {
-			continue
-		}
-		for partRows.Next() {
-			var partRaw []byte
-			if err := partRows.Scan(&partRaw); err != nil {
-				continue
-			}
+		for _, partRaw := range partsByMessage[msg.id] {
 			part, err := source.DecodeJSONObject(partRaw)
 			if err != nil {
 				continue
@@ -249,7 +325,6 @@ func (s *Source) extractSession(db *sql.DB, sessionID, grouping, directory strin
 				turn.Attachments = append(turn.Attachments, block)
 			}
 		}
-		partRows.Close()
 
 		if turn.Text != "" || turn.Reasoning != "" || len(turn.ToolCalls) > 0 || len(turn.Attachments) > 0 {
 			record.Turns = append(record.Turns, turn)

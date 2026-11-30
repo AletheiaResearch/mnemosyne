@@ -82,8 +82,8 @@ func TestDiscoverGroupsByWorkingDir(t *testing.T) {
 	if _, ok := byID["/tmp/project-b"]; !ok {
 		t.Fatalf("missing project-b grouping: %+v", byID)
 	}
-	if g, ok := byID[source.EstimateUnknownLabel("codex")]; !ok || g.DisplayLabel != "codex:codex:unknown" {
-		t.Fatalf("missing unknown grouping: %+v", byID)
+	if g, ok := byID[source.EstimateUnknownLabel("codex")]; !ok || g.DisplayLabel != "codex:unknown" {
+		t.Fatalf("missing or mislabeled unknown grouping: %+v", byID)
 	}
 }
 
@@ -459,5 +459,28 @@ func TestParseFile_PopulatesProvenance(t *testing.T) {
 	}
 	if record.Provenance.SourceOrigin != "codex" {
 		t.Fatalf("source_origin = %q, want codex", record.Provenance.SourceOrigin)
+	}
+}
+
+func TestExtractHonorsContextCancellation(t *testing.T) {
+	t.Parallel()
+
+	src, active, _ := newCodexSource(t)
+	writeJSONL(t, filepath.Join(active, "a.jsonl"), []map[string]any{
+		{"type": "session_meta", "timestamp": "2026-04-17T10:00:00Z", "payload": map[string]any{"id": "a", "cwd": "/tmp/proj"}},
+		{"type": "event_msg", "timestamp": "2026-04-17T10:00:01Z", "payload": map[string]any{"type": "user_message", "message": "hi"}},
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := src.Discover(ctx); err == nil {
+		t.Fatalf("expected canceled Discover to return error")
+	}
+	if err := src.Extract(ctx, source.Grouping{ID: "/tmp/proj", DisplayLabel: "codex:proj", Origin: src.Name()}, source.ExtractionContext{}, func(schema.Record) error {
+		t.Fatalf("emit should not be called when canceled")
+		return nil
+	}); err == nil {
+		t.Fatalf("expected canceled Extract to return error")
 	}
 }

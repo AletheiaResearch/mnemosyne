@@ -448,7 +448,7 @@ func TestExtractMergesOverlappingSessionPreferringBubbles(t *testing.T) {
 func TestDiscoverGroupsByWorkspaceWithoutDoublePrefix(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeTranscript(t, root, "home-user-projectx", "t1", false, []map[string]any{
+	writeTranscript(t, root, "opt-acme-projectx", "t1", false, []map[string]any{
 		tLine("user", tText("hi")),
 		tLine("assistant", tText("hello")),
 	})
@@ -460,7 +460,7 @@ func TestDiscoverGroupsByWorkspaceWithoutDoublePrefix(t *testing.T) {
 	if len(groupings) != 1 {
 		t.Fatalf("expected 1 grouping, got %+v", groupings)
 	}
-	if got := groupings[0].DisplayLabel; got != "cursor:home/user/projectx" {
+	if got := groupings[0].DisplayLabel; got != "cursor:opt/acme/projectx" {
 		t.Fatalf("display label = %q (double-prefix regression?)", got)
 	}
 	if groupings[0].Origin != "cursor" {
@@ -863,7 +863,7 @@ func TestBuildRecordComposerWithoutDBUsesTranscriptProvenance(t *testing.T) {
 	src := newTestSource(filepath.Join(t.TempDir(), "none.vscdb"), root)
 	entry := &sessionEntry{id: "s1", hasComposer: true, transcriptPath: path, workspace: "/home/user/repo"}
 
-	rec, ok := src.buildRecord(nil, entry)
+	rec, ok := src.buildRecord(t.Context(), nil, entry)
 	if !ok {
 		t.Fatalf("expected a record from the transcript")
 	}

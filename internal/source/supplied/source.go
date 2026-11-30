@@ -30,7 +30,10 @@ func (s *Source) Name() string {
 	return "supplied"
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !source.DirExists(s.root) {
 		return nil, nil
 	}
@@ -41,6 +44,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 
 	groupings := make([]source.Grouping, 0)
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -55,14 +61,22 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 		records := 0
 		var bytes int64
 		for _, path := range files {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			info, err := os.Stat(path)
 			if err == nil {
 				bytes += info.Size()
 			}
-			_ = source.ReadJSONLines(path, func(_ int, _ []byte) error {
+			if err := source.ReadJSONLines(path, func(_ int, _ []byte) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				records++
 				return nil
-			})
+			}); err != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 		}
 
 		groupings = append(groupings, source.Grouping{
@@ -77,6 +91,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, _ source.ExtractionContext, emit func(schema.Record) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dir := filepath.Join(s.root, grouping.ID)
 	files, err := source.CollectFiles(dir, func(path string, _ os.DirEntry) bool {
 		return filepath.Ext(path) == ".jsonl"
@@ -86,7 +103,13 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, _ source
 	}
 
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := source.ReadJSONLines(path, func(_ int, raw []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			var record schema.Record
 			if err := json.Unmarshal(raw, &record); err != nil {
 				return nil

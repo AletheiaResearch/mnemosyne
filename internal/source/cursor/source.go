@@ -74,8 +74,14 @@ func (e *sessionEntry) hasContent() bool {
 	return e.hasComposer || e.transcriptPath != ""
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
-	index := s.index()
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	index, err := s.index(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	type aggregate struct {
 		records int
@@ -84,6 +90,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 	}
 	grouped := make(map[string]*aggregate)
 	for _, entry := range index {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !entry.hasContent() {
 			continue
 		}
@@ -116,7 +125,13 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
-	index := s.index()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	index, err := s.index(ctx)
+	if err != nil {
+		return err
+	}
 
 	db, dbErr := source.OpenSQLite(s.dbPath)
 	if dbErr == nil {
@@ -124,11 +139,17 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 	}
 
 	for _, id := range sortedIDs(index) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		entry := index[id]
 		if !entry.hasContent() || groupingID(entry.workspace) != grouping.ID {
 			continue
 		}
-		record, ok := s.buildRecord(db, entry)
+		record, ok := s.buildRecord(ctx, db, entry)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !ok {
 			source.ReportWarning(extractCtx, "cursor: session %s in %s yielded no turns", id, grouping.DisplayLabel)
 			continue
@@ -148,8 +169,15 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 	return nil
 }
 
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
-	entry := s.index()[sessionID]
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, false, err
+	}
+	index, err := s.index(ctx)
+	if err != nil {
+		return schema.Record{}, false, err
+	}
+	entry := index[sessionID]
 	if entry == nil || !entry.hasContent() {
 		return schema.Record{}, false, nil
 	}
@@ -160,7 +188,10 @@ func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Reco
 	if err == nil {
 		defer db.Close()
 	}
-	record, ok := s.buildRecord(db, entry)
+	record, ok := s.buildRecord(ctx, db, entry)
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, false, err
+	}
 	if !ok {
 		return schema.Record{}, false, nil
 	}
@@ -172,23 +203,34 @@ func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Reco
 // calls share one scan rather than re-walking the projects tree and re-decoding
 // every composerData blob each time. mnemosyne runs one extraction pass per
 // process, so a snapshot taken on first use is the desired semantics.
-func (s *Source) index() map[string]*sessionEntry {
+func (s *Source) index(ctx context.Context) (map[string]*sessionEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cache == nil {
-		s.cache = s.buildIndex()
+		built, err := s.buildIndex(ctx)
+		if err != nil {
+			return nil, err
+		}
+		s.cache = built
 	}
-	return s.cache
+	return s.cache, nil
 }
 
 // buildIndex unifies every session across the transcript and global-state stores
 // keyed by session id. Transcripts win on workspace attribution because their
 // project-dir name decodes to a real filesystem path; bubbles only attribute a
 // workspace indirectly. It is best-effort: a missing store contributes nothing.
-func (s *Source) buildIndex() map[string]*sessionEntry {
+func (s *Source) buildIndex(ctx context.Context) (map[string]*sessionEntry, error) {
 	entries := make(map[string]*sessionEntry)
 
-	for id, info := range s.scanTranscripts() {
+	transcripts, err := s.scanTranscripts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for id, info := range transcripts {
 		entries[id] = &sessionEntry{
 			id:             id,
 			workspace:      info.workspace,
@@ -198,18 +240,27 @@ func (s *Source) buildIndex() map[string]*sessionEntry {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	db, err := source.OpenSQLite(s.dbPath)
 	if err != nil {
-		return entries
+		return entries, nil
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`select key, value from cursorDiskKV where key like 'composerData:%'`)
+	rows, err := db.QueryContext(ctx, `select key, value from cursorDiskKV where key like 'composerData:%'`)
 	if err != nil {
-		return entries
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return entries, nil
 	}
 	defer rows.Close()
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var key string
 		var value []byte
 		if err := rows.Scan(&key, &value); err != nil {
@@ -240,22 +291,31 @@ func (s *Source) buildIndex() map[string]*sessionEntry {
 			}
 		}
 		if entry.workspace == "" {
-			entry.workspace = s.composerWorkspace(db, id, composer)
+			entry.workspace = s.composerWorkspace(ctx, db, id, composer)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return entries
+	if err := rows.Err(); err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return entries, nil
 }
 
 // buildRecord assembles the merged record for one session. The global-state
 // bubbles are the backbone whenever present; the transcript is the fallback,
 // including when a composer's bubble rows have been garbage-collected and only
 // its header list survives.
-func (s *Source) buildRecord(db *sql.DB, entry *sessionEntry) (schema.Record, bool) {
+func (s *Source) buildRecord(ctx context.Context, db *sql.DB, entry *sessionEntry) (schema.Record, bool) {
 	var record schema.Record
 	usedTranscriptFallback := false
 	switch {
 	case entry.hasComposer && db != nil:
-		record = s.recordFromComposer(db, entry.id)
+		record = s.recordFromComposer(ctx, db, entry.id)
+		if ctx.Err() != nil {
+			return schema.Record{}, false
+		}
 		if len(record.Turns) == 0 && entry.transcriptPath != "" {
 			// Bubble rows were garbage-collected but the composer header (and the
 			// title/model/createdAt it carries) survived. Recover the turns from
@@ -317,9 +377,9 @@ func (s *Source) buildRecord(db *sql.DB, entry *sessionEntry) (schema.Record, bo
 }
 
 // recordFromComposer assembles a record from composerData + bubbleId rows.
-func (s *Source) recordFromComposer(db *sql.DB, composerID string) schema.Record {
+func (s *Source) recordFromComposer(ctx context.Context, db *sql.DB, composerID string) schema.Record {
 	var value []byte
-	if err := db.QueryRow(`select value from cursorDiskKV where key = ?`, "composerData:"+composerID).Scan(&value); err != nil {
+	if err := db.QueryRowContext(ctx, `select value from cursorDiskKV where key = ?`, "composerData:"+composerID).Scan(&value); err != nil {
 		return schema.Record{}
 	}
 	composer, err := source.DecodeJSONObject(value)
@@ -344,7 +404,10 @@ func (s *Source) recordFromComposer(db *sql.DB, composerID string) schema.Record
 	record.StartedAt = source.NormalizeTimestamp(composer["createdAt"])
 
 	for _, bubbleID := range composerHeaderIDs(composer) {
-		bubble, err := s.loadBubble(db, composerID, bubbleID)
+		if ctx.Err() != nil {
+			return schema.Record{}
+		}
+		bubble, err := s.loadBubble(ctx, db, composerID, bubbleID)
 		if err != nil {
 			continue
 		}
@@ -479,10 +542,10 @@ func toolCallFromFormer(tool map[string]any) schema.ToolCall {
 	return call
 }
 
-func (s *Source) loadBubble(db *sql.DB, composerID, bubbleID string) (map[string]any, error) {
+func (s *Source) loadBubble(ctx context.Context, db *sql.DB, composerID, bubbleID string) (map[string]any, error) {
 	key := fmt.Sprintf("bubbleId:%s:%s", composerID, bubbleID)
 	var raw []byte
-	if err := db.QueryRow(`select value from cursorDiskKV where key = ?`, key).Scan(&raw); err != nil {
+	if err := db.QueryRowContext(ctx, `select value from cursorDiskKV where key = ?`, key).Scan(&raw); err != nil {
 		return nil, err
 	}
 	return source.DecodeJSONObject(raw)
@@ -492,14 +555,17 @@ func (s *Source) loadBubble(db *sql.DB, composerID, bubbleID string) (map[string
 // It prefers the composer's own workspaceIdentifier, then falls back to the
 // workspaceUris stamped on its bubbles. Unlike the previous implementation it
 // scans every header bubble rather than capping at the first five.
-func (s *Source) composerWorkspace(db *sql.DB, composerID string, composer map[string]any) string {
+func (s *Source) composerWorkspace(ctx context.Context, db *sql.DB, composerID string, composer map[string]any) string {
 	if wi := source.ExtractMap(composer, "workspaceIdentifier"); wi != nil {
 		if path := workspaceURIToPath(wi["uri"]); path != "" {
 			return path
 		}
 	}
 	for _, bubbleID := range composerHeaderIDs(composer) {
-		bubble, err := s.loadBubble(db, composerID, bubbleID)
+		if ctx.Err() != nil {
+			return ""
+		}
+		bubble, err := s.loadBubble(ctx, db, composerID, bubbleID)
 		if err != nil {
 			continue
 		}
@@ -541,16 +607,22 @@ type transcriptInfo struct {
 	parentID   string
 }
 
-func (s *Source) scanTranscripts() map[string]transcriptInfo {
+func (s *Source) scanTranscripts(ctx context.Context) (map[string]transcriptInfo, error) {
 	out := make(map[string]transcriptInfo)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !source.DirExists(s.projectsRoot) {
-		return out
+		return out, nil
 	}
 	projectDirs, err := os.ReadDir(s.projectsRoot)
 	if err != nil {
-		return out
+		return out, nil
 	}
 	for _, projectDir := range projectDirs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !projectDir.IsDir() {
 			continue
 		}
@@ -573,7 +645,7 @@ func (s *Source) scanTranscripts() map[string]transcriptInfo {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 type rawTranscript struct {

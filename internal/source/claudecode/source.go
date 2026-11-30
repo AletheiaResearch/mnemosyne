@@ -28,7 +28,10 @@ func (s *Source) Name() string {
 	return "claudecode"
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !source.DirExists(s.root) {
 		return nil, nil
 	}
@@ -38,6 +41,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 	}
 	groupings := make([]source.Grouping, 0)
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -50,6 +56,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 		}
 		var bytes int64
 		for _, path := range files {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			info, err := os.Stat(path)
 			if err == nil {
 				bytes += info.Size()
@@ -97,6 +106,9 @@ func probeCwd(files []string) string {
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	projectDir := filepath.Join(s.root, grouping.ID)
 	if !source.DirExists(projectDir) {
 		return nil
@@ -109,6 +121,9 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 		return err
 	}
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		record, err := s.parseSession(grouping.ID, path)
 		if err != nil {
 			source.ReportWarning(extractCtx, "claudecode skipped %s: %v", path, err)
@@ -128,6 +143,9 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 		return nil
 	}
 	for _, entry := range sessionDirs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -151,7 +169,10 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 	return nil
 }
 
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, false, err
+	}
 	files, err := source.CollectFiles(s.root, func(path string, _ os.DirEntry) bool {
 		return filepath.Ext(path) == ".jsonl" && filepath.Base(path) == sessionID+".jsonl"
 	})
@@ -159,6 +180,9 @@ func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Reco
 		return schema.Record{}, false, err
 	}
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return schema.Record{}, false, err
+		}
 		projectID := filepath.Base(filepath.Dir(path))
 		record, err := s.parseSession(projectID, path)
 		if err != nil {

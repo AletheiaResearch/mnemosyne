@@ -1,6 +1,7 @@
 package kimi
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -296,5 +297,48 @@ func TestDiscoverReturnsNilWhenRootMissing(t *testing.T) {
 	}
 	if len(groupings) != 0 {
 		t.Fatalf("expected no groupings, got %+v", groupings)
+	}
+}
+
+func TestExtractByDigestAndHonorsCancel(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	digest := "abcdef0123456789"
+	sessionDir := filepath.Join(root, "sessions", digest, "sess-1")
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, "context.jsonl"), []byte(`{"role":"user","content":"hi"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	src := New(root)
+	var records []schema.Record
+	if err := src.Extract(t.Context(), source.Grouping{ID: digest, DisplayLabel: "kimi:abcdef01", Origin: src.Name()}, source.ExtractionContext{}, func(r schema.Record) error {
+		records = append(records, r)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].RecordID != "sess-1" {
+		t.Fatalf("expected sess-1, got %+v", records)
+	}
+
+	// Missing grouping returns nil gracefully.
+	if err := src.Extract(t.Context(), source.Grouping{ID: "/tmp/nonexistent", DisplayLabel: "kimi:nonexistent", Origin: src.Name()}, source.ExtractionContext{}, func(schema.Record) error {
+		t.Fatalf("unexpected emit for missing grouping")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := src.Extract(ctx, source.Grouping{ID: digest, DisplayLabel: "kimi:abcdef01", Origin: src.Name()}, source.ExtractionContext{}, func(schema.Record) error {
+		t.Fatalf("unexpected emit when canceled")
+		return nil
+	}); err == nil {
+		t.Fatalf("expected error on canceled context")
 	}
 }

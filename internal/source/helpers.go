@@ -3,7 +3,6 @@ package source
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"database/sql"
@@ -231,21 +230,6 @@ func EarliestTimestamp(values ...string) string {
 	return earliest.UTC().Format(time.RFC3339)
 }
 
-func WithCause(ctx context.Context, cause error) context.Context {
-	if cause == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, contextKey("cause"), cause)
-}
-
-func CauseFromContext(ctx context.Context) error {
-	value := ctx.Value(contextKey("cause"))
-	if err, ok := value.(error); ok {
-		return err
-	}
-	return nil
-}
-
 // FirstNonEmpty returns the first value whose trimmed form is non-empty.
 func FirstNonEmpty(values ...string) string {
 	for _, value := range values {
@@ -324,8 +308,6 @@ func Optional(err error) error {
 	}
 	return err
 }
-
-type contextKey string
 
 func CountTurns(turns []schema.Turn, role string) int {
 	count := 0

@@ -26,7 +26,10 @@ func (s *Source) Name() string {
 	return "kimi"
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	sessionRoot := filepath.Join(s.root, "sessions")
 	if !source.DirExists(sessionRoot) {
 		return nil, nil
@@ -40,6 +43,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 
 	groupings := make([]source.Grouping, 0)
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -52,6 +58,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 		records := 0
 		var bytes int64
 		for _, sessionDir := range sessionDirs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if !sessionDir.IsDir() {
 				continue
 			}
@@ -87,24 +96,37 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	sessionRoot := filepath.Join(s.root, "sessions")
+	if !source.DirExists(sessionRoot) {
+		return nil
+	}
 	resolved := s.workspaceMap()
 
-	return filepath.WalkDir(sessionRoot, func(path string, entry os.DirEntry, err error) error {
+	projectDigest := grouping.ID
+	workingDir := ""
+	hashed := source.HashMD5(filepath.Clean(grouping.ID))
+	if resolvedPath, ok := resolved[hashed]; ok && resolvedPath == grouping.ID {
+		projectDigest = hashed
+		workingDir = resolvedPath
+	} else if resolvedPath, ok := resolved[grouping.ID]; ok {
+		workingDir = resolvedPath
+	}
+
+	projectDir := filepath.Join(sessionRoot, projectDigest)
+	if !source.DirExists(projectDir) {
+		return nil
+	}
+
+	return filepath.WalkDir(projectDir, func(path string, entry os.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil || entry == nil || entry.IsDir() || filepath.Base(path) != "context.jsonl" {
 			return nil
 		}
-		projectDigest := filepath.Base(filepath.Dir(filepath.Dir(path)))
-		groupID := projectDigest
-		workingDir := ""
-		if resolvedPath, ok := resolved[projectDigest]; ok {
-			groupID = resolvedPath
-			workingDir = resolvedPath
-		}
-		if groupID != grouping.ID {
-			return nil
-		}
-
 		recordID := filepath.Base(filepath.Dir(path))
 		record, err := s.parseSessionFile(path, grouping.DisplayLabel, recordID, workingDir)
 		if err != nil {
@@ -118,12 +140,21 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 	})
 }
 
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, false, err
+	}
 	sessionRoot := filepath.Join(s.root, "sessions")
+	if !source.DirExists(sessionRoot) {
+		return schema.Record{}, false, nil
+	}
 	resolved := s.workspaceMap()
 
 	var found schema.Record
 	err := filepath.WalkDir(sessionRoot, func(path string, entry os.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil || entry == nil || entry.IsDir() || filepath.Base(path) != "context.jsonl" {
 			return nil
 		}

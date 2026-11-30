@@ -7,14 +7,26 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/schema"
 	"github.com/AletheiaResearch/mnemosyne/internal/source"
 )
 
+type probeError struct {
+	path string
+	err  error
+}
+
 type Source struct {
 	activeRoot  string
 	archiveRoot string
+
+	mu                sync.Mutex
+	groupIndex        map[string][]string
+	unreadableFiles   []probeError
+	reportedUnreadable bool
+	groupIndexOK      bool
 }
 
 func New(activeRoot, archiveRoot string) *Source {
@@ -31,51 +43,107 @@ func (s *Source) Name() string {
 	return "codex"
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
-	files, err := s.sessionFiles()
+func (s *Source) buildIndex(ctx context.Context) (map[string][]string, []probeError, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.groupIndexOK {
+		return s.groupIndex, s.unreadableFiles, nil
+	}
+
+	files, err := s.sessionFiles(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	index := make(map[string][]string)
+	var unreadable []probeError
+	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		groupID, probeErr := s.probeGrouping(path)
+		if probeErr != nil {
+			unreadable = append(unreadable, probeError{path: path, err: probeErr})
+			// Keep unreadable files counted under the unknown bucket during Discover
+			// so Discover's estimates stay consistent with prior behavior.
+			index[source.EstimateUnknownLabel(s.Name())] = append(index[source.EstimateUnknownLabel(s.Name())], path)
+			continue
+		}
+		index[groupID] = append(index[groupID], path)
+	}
+	s.groupIndex = index
+	s.unreadableFiles = unreadable
+	s.groupIndexOK = true
+	return s.groupIndex, s.unreadableFiles, nil
+}
+
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	index, _, err := s.buildIndex(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	type aggregate struct {
-		records int
-		bytes   int64
-	}
-	grouped := make(map[string]*aggregate)
-	for _, path := range files {
-		groupID := s.probeGrouping(path)
-		if grouped[groupID] == nil {
-			grouped[groupID] = &aggregate{}
+	groupings := make([]source.Grouping, 0, len(index))
+	for id, paths := range index {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		grouped[groupID].records++
-		if info, err := os.Stat(path); err == nil {
-			grouped[groupID].bytes += info.Size()
+		var bytes int64
+		for _, path := range paths {
+			if info, err := os.Stat(path); err == nil {
+				bytes += info.Size()
+			}
 		}
-	}
-
-	groupings := make([]source.Grouping, 0, len(grouped))
-	for id, agg := range grouped {
-		label := id
+		displayLabel := id
 		if id != source.EstimateUnknownLabel(s.Name()) {
-			label = filepath.Base(id)
+			displayLabel = "codex:" + filepath.Base(id)
 		}
 		groupings = append(groupings, source.Grouping{
 			ID:               id,
-			DisplayLabel:     "codex:" + label,
+			DisplayLabel:     displayLabel,
 			Origin:           s.Name(),
-			EstimatedRecords: agg.records,
-			EstimatedBytes:   agg.bytes,
+			EstimatedRecords: len(paths),
+			EstimatedBytes:   bytes,
 		})
 	}
 	return groupings, nil
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
-	files, err := s.sessionFiles()
+	index, unreadable, err := s.buildIndex(ctx)
 	if err != nil {
 		return err
 	}
-	for _, path := range files {
+
+	// Surface probe-time read failures once so callers extracting any grouping
+	// still learn about unreadable files without re-probing them per grouping.
+	var toReport []probeError
+	if len(unreadable) > 0 {
+		s.mu.Lock()
+		if !s.reportedUnreadable {
+			s.reportedUnreadable = true
+			toReport = unreadable
+		}
+		s.mu.Unlock()
+	}
+	unreadableSet := make(map[string]struct{}, len(unreadable))
+	for _, item := range unreadable {
+		unreadableSet[item.path] = struct{}{}
+	}
+	for _, item := range toReport {
+		source.ReportWarning(extractCtx, "codex skipped %s: %v", item.path, item.err)
+	}
+
+	for _, path := range index[grouping.ID] {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, alreadyFailed := unreadableSet[path]; alreadyFailed {
+			continue
+		}
 		record, err := s.parseFile(path)
 		if err != nil {
 			source.ReportWarning(extractCtx, "codex skipped %s: %v", path, err)
@@ -99,12 +167,15 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 	return nil
 }
 
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
-	files, err := s.sessionFiles()
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	files, err := s.sessionFiles(ctx)
 	if err != nil {
 		return schema.Record{}, false, err
 	}
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return schema.Record{}, false, err
+		}
 		if filepath.Base(path) != sessionID+".jsonl" {
 			continue
 		}
@@ -119,9 +190,12 @@ func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Reco
 	return schema.Record{}, false, nil
 }
 
-func (s *Source) sessionFiles() ([]string, error) {
+func (s *Source) sessionFiles(ctx context.Context) ([]string, error) {
 	all := make([]string, 0)
 	for _, root := range []string{s.activeRoot, s.archiveRoot} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		files, err := source.CollectFiles(root, func(path string, _ os.DirEntry) bool {
 			return filepath.Ext(path) == ".jsonl"
 		})
@@ -133,9 +207,9 @@ func (s *Source) sessionFiles() ([]string, error) {
 	return all, nil
 }
 
-func (s *Source) probeGrouping(path string) string {
+func (s *Source) probeGrouping(path string) (string, error) {
 	groupID := source.EstimateUnknownLabel(s.Name())
-	_ = source.ReadJSONLines(path, func(_ int, raw []byte) error {
+	err := source.ReadJSONLines(path, func(_ int, raw []byte) error {
 		line, err := source.DecodeJSONObject(raw)
 		if err != nil {
 			return nil
@@ -143,19 +217,22 @@ func (s *Source) probeGrouping(path string) string {
 		payload := source.ExtractMap(line, "payload")
 		switch source.ExtractString(line, "type") {
 		case "session_meta":
-			if cwd := source.ExtractString(payload, "cwd"); cwd != "" {
+			if cwd := source.ExtractString(payload, "cwd"); strings.TrimSpace(cwd) != "" {
 				groupID = cwd
 				return os.ErrClosed
 			}
 		case "turn_context":
-			if cwd := source.ExtractString(payload, "cwd"); cwd != "" {
+			if cwd := source.ExtractString(payload, "cwd"); strings.TrimSpace(cwd) != "" {
 				groupID = cwd
 				return os.ErrClosed
 			}
 		}
 		return nil
 	})
-	return groupID
+	if err != nil && err != os.ErrClosed {
+		return groupID, err
+	}
+	return groupID, nil
 }
 
 func (s *Source) parseFile(path string) (schema.Record, error) {
