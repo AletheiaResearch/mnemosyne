@@ -5,10 +5,10 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/attest"
 	"github.com/AletheiaResearch/mnemosyne/internal/config"
@@ -37,16 +37,26 @@ type formField struct {
 	enabled     bool
 }
 
+func applyTextInputStyles(ti *textinput.Model) {
+	styles := textinput.DefaultStyles(common.IsDarkTheme())
+	placeholderStyle := lipgloss.NewStyle().Foreground(common.ColorSubtle)
+	textStyle := lipgloss.NewStyle().Foreground(common.ColorText)
+	styles.Focused.Placeholder = placeholderStyle
+	styles.Blurred.Placeholder = placeholderStyle
+	styles.Focused.Text = textStyle
+	styles.Blurred.Text = textStyle
+	styles.Cursor.Color = common.ColorBrand
+	ti.SetStyles(styles)
+}
+
 func textField(label, value, placeholder string) formField {
 	ti := textinput.New()
 	ti.Prompt = ""
 	ti.Placeholder = placeholder
 	ti.CharLimit = 0
-	ti.Width = 40
+	ti.SetWidth(40)
 	ti.SetValue(value)
-	ti.PlaceholderStyle = lipgloss.NewStyle().Foreground(common.ColorSubtle)
-	ti.TextStyle = lipgloss.NewStyle().Foreground(common.ColorText)
-	ti.Cursor.Style = lipgloss.NewStyle().Foreground(common.ColorBrand)
+	applyTextInputStyles(&ti)
 	return formField{
 		label:       label,
 		kind:        fieldText,
@@ -98,7 +108,18 @@ func (s *formScreen) SetSize(width, height int) {
 	s.resizeOutput()
 }
 
-func newScreen(key screenKey, configPath string) tea.Model {
+func (s *formScreen) RefreshTheme() {
+	for i := range s.fields {
+		if s.fields[i].kind == fieldText {
+			applyTextInputStyles(&s.fields[i].text)
+		}
+	}
+	if s.outputReady {
+		s.outputVP.SetContent(s.viewportContent())
+	}
+}
+
+func newScreen(key screenKey, configPath string) screen {
 	cfg, _ := config.Load(configPath)
 	switch key {
 	case screenSurvey:
@@ -118,7 +139,7 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				textField("Literal Redactions", strings.Join(cfg.CustomRedactions, ", "), "secret-token"),
 				textField("Handles", strings.Join(cfg.CustomHandles, ", "), "octocat"),
 				boolField("Confirm Scope", cfg.ScopeConfirmed),
-				textField("Chat Template", tmpl.Name, "chatml, zephyr, vicuna"),
+				textField("Chat Template", tmpl.Name, "chatml, hermes, deepseekr1, llama4_json"),
 				textField("Chat Template File", tmpl.File, "path/to/custom.tmpl"),
 				textField("BOS Token", tmpl.BOSToken, "<s>"),
 				textField("EOS Token", tmpl.EOSToken, "</s>"),
@@ -164,6 +185,9 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				textField("Output Path", defaultOutput, "exports/mnemosyne-YYYYMMDDTHHMMSSZ.jsonl"),
 				boolField("Include All Groupings", false),
 				boolField("Omit Reasoning", false),
+				boolField("Isolate Export", cfg.IsolateExport),
+				boolField("Attach Images", cfg.AttachImages),
+				boolField("Verify Secrets", false),
 			},
 			buildArgs: func(s *formScreen) []string {
 				args := []string{"extract"}
@@ -178,6 +202,19 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				}
 				if s.fields[3].enabled {
 					args = append(args, "--no-reasoning")
+				}
+				if s.fields[4].enabled {
+					args = append(args, "--isolate=true")
+				} else {
+					args = append(args, "--isolate=false")
+				}
+				if s.fields[5].enabled {
+					args = append(args, "--attach-images=true")
+				} else {
+					args = append(args, "--attach-images=false")
+				}
+				if s.fields[6].enabled {
+					args = append(args, "--verify-secrets")
 				}
 				return args
 			},
@@ -230,6 +267,7 @@ func newScreen(key screenKey, configPath string) tea.Model {
 			fields: []formField{
 				textField("Dataset Repo", cfg.DestinationRepo, "username/mnemosyne-traces"),
 				textField("Publication Attestation", "", attest.DefaultPublishAttestationPlaceholder),
+				boolField("Isolate Export", cfg.IsolateExport),
 			},
 			buildArgs: func(s *formScreen) []string {
 				args := []string{"publish"}
@@ -238,6 +276,11 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				}
 				if value := strings.TrimSpace(s.fields[1].Value()); value != "" {
 					args = append(args, "--publish-attestation", value)
+				}
+				if s.fields[2].enabled {
+					args = append(args, "--isolate=true")
+				} else {
+					args = append(args, "--isolate=false")
 				}
 				return args
 			},
@@ -252,11 +295,13 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				textField("Input Path", "", "exports/mnemosyne.jsonl"),
 				textField("Output Path", "", "exports/mnemosyne-flat.jsonl"),
 				textField("Format", "canonical", "canonical"),
-				textField("Chat Template", tmpl.Name, "chatml, zephyr, vicuna"),
+				textField("Chat Template", tmpl.Name, "chatml, hermes, deepseekr1, llama4_json"),
 				textField("Chat Template File", tmpl.File, "path/to/custom.tmpl"),
 				textField("BOS Token", tmpl.BOSToken, "<s>"),
 				textField("EOS Token", tmpl.EOSToken, "</s>"),
 				boolField("Add Generation Prompt", tmpl.AddGenerationPrompt),
+				textField("Tools File", "", "path/to/tools.json"),
+				boolField("Skip Tools", false),
 			},
 			buildArgs: func(s *formScreen) []string {
 				args := []string{"transform"}
@@ -287,6 +332,12 @@ func newScreen(key screenKey, configPath string) tea.Model {
 					args = append(args, "--add-generation-prompt=true")
 				} else {
 					args = append(args, "--add-generation-prompt=false")
+				}
+				if value := strings.TrimSpace(s.fields[8].Value()); value != "" {
+					args = append(args, "--tools-file", value)
+				}
+				if s.fields[9].enabled {
+					args = append(args, "--no-tools")
 				}
 				return args
 			},
@@ -323,7 +374,7 @@ func (s *formScreen) Init() tea.Cmd {
 	return nil
 }
 
-func (s *formScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (s *formScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case commandResultMsg:
 		s.running = false
@@ -332,7 +383,20 @@ func (s *formScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.refreshOutput()
 		return s, nil
 
-	case tea.KeyMsg:
+	case tea.MouseWheelMsg:
+		if s.outputReady {
+			btn := msg.Mouse().Button
+			if (btn == tea.MouseWheelUp && s.outputVP.AtTop()) ||
+				(btn == tea.MouseWheelDown && s.outputVP.AtBottom()) {
+				return s, nil
+			}
+			var cmd tea.Cmd
+			s.outputVP, cmd = s.outputVP.Update(msg)
+			return s, cmd
+		}
+		return s, nil
+
+	case tea.KeyPressMsg:
 		if len(s.fields) == 0 {
 			return s, nil
 		}
@@ -361,7 +425,7 @@ func (s *formScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return s, runCommand(s.configPath, s.lastArgs...)
 			}
 			return s, nil
-		case " ":
+		case "space", " ":
 			if s.fields[s.focus].kind == fieldBool {
 				s.fields[s.focus].enabled = !s.fields[s.focus].enabled
 				return s, nil
@@ -491,7 +555,7 @@ func (s *formScreen) resizeFields() {
 	}
 	for i := range s.fields {
 		if s.fields[i].kind == fieldText {
-			s.fields[i].text.Width = tiWidth
+			s.fields[i].text.SetWidth(tiWidth)
 		}
 	}
 }
@@ -504,7 +568,7 @@ func (s *formScreen) resizeOutput() {
 	if w < 20 {
 		w = 20
 	}
-	s.outputVP.Width = w
+	s.outputVP.SetWidth(w)
 }
 
 func (s *formScreen) refreshOutput() {
@@ -513,10 +577,10 @@ func (s *formScreen) refreshOutput() {
 		w = 20
 	}
 	if !s.outputReady {
-		s.outputVP = viewport.New(w, 4)
+		s.outputVP = viewport.New(viewport.WithWidth(w), viewport.WithHeight(4))
 		s.outputReady = true
 	} else {
-		s.outputVP.Width = w
+		s.outputVP.SetWidth(w)
 	}
 	s.outputVP.SetContent(s.viewportContent())
 	s.outputVP.GotoTop()
@@ -546,7 +610,7 @@ func (s *formScreen) layoutOutput(header, fields, status string) {
 	if h < 3 {
 		h = 3
 	}
-	s.outputVP.Height = h
+	s.outputVP.SetHeight(h)
 }
 
 func (s *formScreen) moveFocus(key string) tea.Cmd {

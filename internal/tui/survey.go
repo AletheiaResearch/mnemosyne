@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/config"
 	"github.com/AletheiaResearch/mnemosyne/internal/tui/common"
@@ -66,7 +66,13 @@ func (s *surveyScreen) SetSize(width, height int) {
 	s.resizeViewport()
 }
 
-func (s *surveyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (s *surveyScreen) RefreshTheme() {
+	if s.vpReady {
+		s.viewport.SetContent(s.groupingsTable(s.viewport.Width()))
+	}
+}
+
+func (s *surveyScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case commandResultMsg:
 		s.running = false
@@ -89,7 +95,7 @@ func (s *surveyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.refreshGroupings()
 		s.scrollToSelected()
 		return s, nil
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "r":
 			if !s.running {
@@ -112,15 +118,16 @@ func (s *surveyScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "end", "G":
 			s.jumpSelection(len(s.result.Groupings) - 1)
 			return s, nil
-		case " ", "x":
+		case "space", " ", "x":
 			s.toggleExclusion()
 			return s, nil
 		}
 	}
 	if s.vpReady {
-		if wheel, ok := msg.(tea.MouseMsg); ok {
-			if (wheel.Button == tea.MouseButtonWheelUp && s.viewport.AtTop()) ||
-				(wheel.Button == tea.MouseButtonWheelDown && s.viewport.AtBottom()) {
+		if wheel, ok := msg.(tea.MouseWheelMsg); ok {
+			btn := wheel.Mouse().Button
+			if (btn == tea.MouseWheelUp && s.viewport.AtTop()) ||
+				(btn == tea.MouseWheelDown && s.viewport.AtBottom()) {
 				return s, nil
 			}
 		}
@@ -261,10 +268,10 @@ func (s *surveyScreen) refreshGroupings() {
 		if w < 10 {
 			w = 10
 		}
-		s.viewport = viewport.New(w, 4)
+		s.viewport = viewport.New(viewport.WithWidth(w), viewport.WithHeight(4))
 		s.vpReady = true
 	}
-	s.viewport.SetContent(s.groupingsTable(s.viewport.Width))
+	s.viewport.SetContent(s.groupingsTable(s.viewport.Width()))
 }
 
 func (s *surveyScreen) resizeViewport() {
@@ -275,7 +282,7 @@ func (s *surveyScreen) resizeViewport() {
 	if w < 10 {
 		w = 10
 	}
-	s.viewport.Width = w
+	s.viewport.SetWidth(w)
 	s.viewport.SetContent(s.groupingsTable(w))
 }
 
@@ -287,7 +294,7 @@ func (s *surveyScreen) layoutGroupings(above string) {
 	if vpH < 3 {
 		vpH = 3
 	}
-	s.viewport.Height = vpH
+	s.viewport.SetHeight(vpH)
 }
 
 func (s *surveyScreen) groupingsTable(width int) string {
@@ -427,14 +434,14 @@ func (s *surveyScreen) scrollToSelected() {
 	// Table layout: header (1) + rule (1) + rows; selected row at index
 	// 2 + s.selected in the rendered content.
 	rowY := 2 + s.selected
-	top := s.viewport.YOffset
+	top := s.viewport.YOffset()
 	if rowY < top {
 		s.viewport.SetYOffset(rowY)
 		return
 	}
-	bottom := top + s.viewport.Height - 1
+	bottom := top + s.viewport.Height() - 1
 	if rowY > bottom {
-		s.viewport.SetYOffset(rowY - s.viewport.Height + 1)
+		s.viewport.SetYOffset(rowY - s.viewport.Height() + 1)
 	}
 }
 

@@ -1,7 +1,7 @@
 package tui
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/tui/common"
 	"github.com/AletheiaResearch/mnemosyne/internal/version"
@@ -33,8 +33,18 @@ var screenTitles = map[screenKey]string{
 	screenValidate:  "validate",
 }
 
+type screen interface {
+	Init() tea.Cmd
+	Update(tea.Msg) (screen, tea.Cmd)
+	View() string
+}
+
 type sizeAware interface {
 	SetSize(width, height int)
+}
+
+type themeAware interface {
+	RefreshTheme()
 }
 
 type footerAware interface {
@@ -45,7 +55,7 @@ type footerAware interface {
 type model struct {
 	screen     screenKey
 	menu       *menuModel
-	active     tea.Model
+	active     screen
 	configPath string
 	width      int
 	height     int
@@ -61,11 +71,18 @@ func NewApp(configPath string) tea.Model {
 }
 
 func (m *model) Init() tea.Cmd {
-	return nil
+	return tea.RequestBackgroundColor
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		common.SetTheme(msg.IsDark())
+		if ta, ok := m.active.(themeAware); ok {
+			ta.RefreshTheme()
+		}
+		return m, nil
+
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -80,7 +97,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "ctrl+c":
 			return m, tea.Quit
@@ -132,44 +149,48 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *model) View() string {
-	if m.width == 0 || m.height == 0 {
-		return "initialising…"
-	}
-
-	var body string
-	var active tea.Model
-	if m.screen == screenMenu || m.active == nil {
-		active = m.menu
-		body = m.menu.View()
-	} else {
-		active = m.active
-		body = m.active.View()
-	}
-
-	breadcrumb := "menu"
-	if m.screen != screenMenu {
-		if title, ok := screenTitles[m.screen]; ok {
-			breadcrumb = "menu › " + title
+func (m *model) View() tea.View {
+	content := "initialising…"
+	if m.width > 0 && m.height > 0 {
+		var body string
+		var active screen
+		if m.screen == screenMenu || m.active == nil {
+			active = m.menu
+			body = m.menu.View()
+		} else {
+			active = m.active
+			body = m.active.View()
 		}
-	}
 
-	hints := "esc back · ↑↓ navigate · q quit"
-	if m.screen == screenMenu {
-		hints = "↑↓ navigate · enter select · q quit"
-	}
-	status := ""
-	if fa, ok := active.(footerAware); ok {
-		if h := fa.FooterHints(); h != "" {
-			hints = h
+		breadcrumb := "menu"
+		if m.screen != screenMenu {
+			if title, ok := screenTitles[m.screen]; ok {
+				breadcrumb = "menu › " + title
+			}
 		}
-		status = fa.FooterStatus()
-	}
-	if status == "" {
-		status = "v" + version.Version
+
+		hints := "esc back · ↑↓ navigate · q quit"
+		if m.screen == screenMenu {
+			hints = "↑↓ navigate · enter select · q quit"
+		}
+		status := ""
+		if fa, ok := active.(footerAware); ok {
+			if h := fa.FooterHints(); h != "" {
+				hints = h
+			}
+			status = fa.FooterStatus()
+		}
+		if status == "" {
+			status = "v" + version.Version
+		}
+
+		header := common.Header("MNEMOSYNE", breadcrumb, "v"+version.Version, m.width)
+		footer := common.Footer(hints, status, m.width)
+		content = common.Compose(header, body, footer, m.width, m.height)
 	}
 
-	header := common.Header("MNEMOSYNE", breadcrumb, "v"+version.Version, m.width)
-	footer := common.Footer(hints, status, m.width)
-	return common.Compose(header, body, footer, m.width, m.height)
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
 }

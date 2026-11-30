@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/config"
@@ -58,7 +58,7 @@ func newRootCommand(rt *runtime) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			model := tui.NewApp(rt.configPath)
-			_, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
+			_, err := tea.NewProgram(model).Run()
 			return err
 		},
 	}
