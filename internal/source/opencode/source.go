@@ -204,7 +204,7 @@ func (s *Source) extractSession(ctx context.Context, db *sql.DB, sessionID, grou
 		raw     []byte
 		created any
 	}
-	rows, err := db.QueryContext(ctx, `select id, data, time_created from message where session_id = ? order by time_created asc`, sessionID)
+	rows, err := db.QueryContext(ctx, `select id, data, time_created from message where session_id = ? order by time_created asc, rowid asc`, sessionID)
 	if err != nil {
 		return record, err
 	}
@@ -227,7 +227,7 @@ func (s *Source) extractSession(ctx context.Context, db *sql.DB, sessionID, grou
 	rows.Close()
 
 	partsByMessage := make(map[string][][]byte, len(messages))
-	partRows, err := db.QueryContext(ctx, `select p.message_id, p.data from part p join message m on p.message_id = m.id where m.session_id = ? order by p.time_created asc`, sessionID)
+	partRows, err := db.QueryContext(ctx, `select p.message_id, p.data from part p join message m on p.message_id = m.id where m.session_id = ? order by p.time_created asc, p.rowid asc`, sessionID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return record, ctx.Err()

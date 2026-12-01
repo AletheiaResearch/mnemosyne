@@ -452,6 +452,10 @@ func tableColumns(ctx context.Context, db *sql.DB) (map[string][]string, error) 
 			}
 			cols = append(cols, colName)
 		}
+		if err := colRows.Err(); err != nil {
+			colRows.Close()
+			return nil, err
+		}
 		colRows.Close()
 		sort.Strings(cols)
 		tables[name] = cols

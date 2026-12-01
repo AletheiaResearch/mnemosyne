@@ -107,8 +107,9 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 
 	projectDigest := grouping.ID
 	workingDir := ""
-	hashed := source.HashMD5(filepath.Clean(grouping.ID))
-	if resolvedPath, ok := resolved[hashed]; ok && resolvedPath == grouping.ID {
+	cleanID := filepath.Clean(grouping.ID)
+	hashed := source.HashMD5(cleanID)
+	if resolvedPath, ok := resolved[hashed]; ok && resolvedPath == cleanID {
 		projectDigest = hashed
 		workingDir = resolvedPath
 	} else if resolvedPath, ok := resolved[grouping.ID]; ok {

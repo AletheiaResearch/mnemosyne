@@ -342,3 +342,35 @@ func TestExtractByDigestAndHonorsCancel(t *testing.T) {
 		t.Fatalf("expected error on canceled context")
 	}
 }
+
+func TestExtractMatchesWorkspaceWithTrailingSlash(t *testing.T) {
+	t.Parallel()
+
+	workspace := "/tmp/kimi-project"
+	fixture := buildKimiFixture(t, workspace, map[string][]map[string]any{
+		"sess-1": {
+			{"role": "user", "content": "hi"},
+			{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "hello"}}},
+		},
+	})
+
+	src := New(fixture.root)
+	var records []schema.Record
+	err := src.Extract(t.Context(), source.Grouping{
+		ID:           workspace + "/",
+		DisplayLabel: "kimi:kimi-project",
+		Origin:       src.Name(),
+	}, source.ExtractionContext{}, func(r schema.Record) error {
+		records = append(records, r)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].RecordID != "sess-1" {
+		t.Fatalf("expected sess-1 for trailing-slash workspace grouping, got %+v", records)
+	}
+	if records[0].WorkingDir != workspace {
+		t.Fatalf("working_dir = %q, want %q", records[0].WorkingDir, workspace)
+	}
+}

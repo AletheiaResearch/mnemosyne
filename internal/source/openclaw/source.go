@@ -2,7 +2,6 @@ package openclaw
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,19 +11,12 @@ import (
 	"github.com/AletheiaResearch/mnemosyne/internal/source"
 )
 
-type probeError struct {
-	path string
-	err  error
-}
-
 type Source struct {
 	root string
 
-	mu                 sync.Mutex
-	groupIndex         map[string][]string
-	unreadableFiles    []probeError
-	reportedUnreadable bool
-	groupIndexOK       bool
+	mu           sync.Mutex
+	groupIndex   map[string][]string
+	groupIndexOK bool
 }
 
 func New(root string) *Source {
@@ -47,65 +39,64 @@ func (s *Source) sessionFiles(ctx context.Context) ([]string, error) {
 	})
 }
 
-func (s *Source) probeGrouping(path string) (string, error) {
+// probeGrouping reads the first valid JSON object in path to determine its
+// grouping, mirroring parseFile's header-selection rule. Unreadable files and
+// files whose first valid JSON object is not a session header with a non-empty
+// cwd fall into the unknown grouping so Discover still accounts for them and
+// Extract surfaces any parseFile error when that grouping is extracted.
+func (s *Source) probeGrouping(path string) string {
 	cwd := source.EstimateUnknownLabel(s.Name())
-	err := source.ReadJSONLines(path, func(line int, raw []byte) error {
-		if line != 1 {
-			return os.ErrClosed
+	_ = source.ReadJSONLines(path, func(_ int, raw []byte) error {
+		header, err := source.DecodeJSONObject(raw)
+		if err != nil {
+			return nil
 		}
-		var header map[string]any
-		if err := json.Unmarshal(raw, &header); err != nil {
-			return os.ErrClosed
-		}
-		candidate := source.ExtractString(header, "cwd")
-		if strings.TrimSpace(candidate) != "" {
-			cwd = candidate
+		if source.ExtractString(header, "type") == "session" {
+			candidate := source.ExtractString(header, "cwd")
+			if strings.TrimSpace(candidate) != "" {
+				cwd = candidate
+			}
 		}
 		return os.ErrClosed
 	})
-	if err != nil && err != os.ErrClosed {
-		return cwd, err
-	}
-	return cwd, nil
+	return cwd
 }
 
-func (s *Source) buildIndex(ctx context.Context) (map[string][]string, []probeError, error) {
+// buildIndex memoizes the grouping-to-files index for the lifetime of this
+// Source so that Discover and the per-grouping Extract calls share a single
+// directory walk and header probe rather than rescanning every JSONL file per
+// grouping. mnemosyne runs one extraction pass per process, so a discovery
+// snapshot taken on first use is the desired semantics.
+func (s *Source) buildIndex(ctx context.Context) (map[string][]string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.groupIndexOK {
-		return s.groupIndex, s.unreadableFiles, nil
+		return s.groupIndex, nil
 	}
 
 	files, err := s.sessionFiles(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	index := make(map[string][]string)
-	var unreadable []probeError
 	for _, path := range files {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		groupID, probeErr := s.probeGrouping(path)
-		if probeErr != nil {
-			unreadable = append(unreadable, probeError{path: path, err: probeErr})
-			index[source.EstimateUnknownLabel(s.Name())] = append(index[source.EstimateUnknownLabel(s.Name())], path)
-			continue
-		}
+		groupID := s.probeGrouping(path)
 		index[groupID] = append(index[groupID], path)
 	}
 	s.groupIndex = index
-	s.unreadableFiles = unreadable
 	s.groupIndexOK = true
-	return s.groupIndex, s.unreadableFiles, nil
+	return s.groupIndex, nil
 }
 
 func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
-	index, _, err := s.buildIndex(ctx)
+	index, err := s.buildIndex(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -137,34 +128,14 @@ func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
-	index, unreadable, err := s.buildIndex(ctx)
+	index, err := s.buildIndex(ctx)
 	if err != nil {
 		return err
-	}
-
-	var toReport []probeError
-	if len(unreadable) > 0 {
-		s.mu.Lock()
-		if !s.reportedUnreadable {
-			s.reportedUnreadable = true
-			toReport = unreadable
-		}
-		s.mu.Unlock()
-	}
-	unreadableSet := make(map[string]struct{}, len(unreadable))
-	for _, item := range unreadable {
-		unreadableSet[item.path] = struct{}{}
-	}
-	for _, item := range toReport {
-		source.ReportWarning(extractCtx, "openclaw skipped %s: %v", item.path, item.err)
 	}
 
 	for _, path := range index[grouping.ID] {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if _, alreadyFailed := unreadableSet[path]; alreadyFailed {
-			continue
 		}
 		record, err := s.parseFile(path)
 		if err != nil {

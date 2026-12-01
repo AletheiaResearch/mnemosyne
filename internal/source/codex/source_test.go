@@ -266,22 +266,29 @@ func TestExtractReportsWarningsOnUnreadableFile(t *testing.T) {
 	})
 
 	// Force parseFile to error by making the second .jsonl unreadable; CollectFiles still
-	// includes it (extension match is name-only), so os.Open fails with EACCES inside
-	// ReadJSONLines and Extract dispatches through the ReportWarning branch.
+	// includes it (extension match is name-only), so probeGrouping cannot attribute it and
+	// indexes it under codex:unknown. Extracting /tmp/good must not leak warnings from
+	// codex:unknown, while extracting codex:unknown must report the unreadable file to each
+	// caller's ExtractionContext.
 	unreadable := filepath.Join(active, "unreadable.jsonl")
 	if err := os.WriteFile(unreadable, []byte(`{"type":"session_meta","payload":{"id":"bad","cwd":"/tmp/good"}}`), 0o000); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o644) })
+	if f, err := os.Open(unreadable); err == nil {
+		f.Close()
+		t.Skip("environment permits opening chmod 000 files; cannot force parseFile error")
+	}
 
-	var warnings []string
-	ctx := source.ExtractionContext{Warn: func(msg string) { warnings = append(warnings, msg) }}
+	var goodWarnings []string
+	goodCtx := source.ExtractionContext{Warn: func(msg string) { goodWarnings = append(goodWarnings, msg) }}
 
 	var records []schema.Record
 	err := src.Extract(t.Context(), source.Grouping{
 		ID:           "/tmp/good",
 		DisplayLabel: "codex:good",
 		Origin:       src.Name(),
-	}, ctx, func(r schema.Record) error {
+	}, goodCtx, func(r schema.Record) error {
 		records = append(records, r)
 		return nil
 	})
@@ -291,19 +298,39 @@ func TestExtractReportsWarningsOnUnreadableFile(t *testing.T) {
 	if len(records) != 1 || records[0].RecordID != "good" {
 		t.Fatalf("expected good record to still emit, got %+v", records)
 	}
-	if len(warnings) == 0 {
-		t.Fatalf("expected warning for unreadable file, got none")
+	if len(goodWarnings) != 0 {
+		t.Fatalf("expected no warnings when extracting /tmp/good, got %+v", goodWarnings)
 	}
-	found := false
-	for _, w := range warnings {
-		if strings.Contains(w, "codex skipped") && strings.Contains(w, "unreadable.jsonl") {
-			found = true
-			break
+
+	assertUnknownWarning := func() {
+		t.Helper()
+		var warnings []string
+		ctx := source.ExtractionContext{Warn: func(msg string) { warnings = append(warnings, msg) }}
+		err := src.Extract(t.Context(), source.Grouping{
+			ID:           source.EstimateUnknownLabel(src.Name()),
+			DisplayLabel: "codex:unknown",
+			Origin:       src.Name(),
+		}, ctx, func(schema.Record) error {
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, w := range warnings {
+			if strings.Contains(w, "codex skipped") && strings.Contains(w, "unreadable.jsonl") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected 'codex skipped <path>' warning for unreadable.jsonl, got %+v", warnings)
 		}
 	}
-	if !found {
-		t.Fatalf("expected 'codex skipped <path>' warning for unreadable.jsonl, got %+v", warnings)
-	}
+
+	assertUnknownWarning()
+	// Repeated extraction of codex:unknown must still report the warning to its caller.
+	assertUnknownWarning()
 }
 
 func TestLookupSessionFindsByFilename(t *testing.T) {
