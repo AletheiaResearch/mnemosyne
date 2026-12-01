@@ -1,6 +1,8 @@
 package attest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -129,5 +131,71 @@ func TestDetectFileChangeWithHashCatchesSameSizeSameMtimeTamper(t *testing.T) {
 	// SHA-256 check must catch it.
 	if !DetectFileChangeWithHash(path, lastAttest.FileSize, lastAttest.Timestamp, lastAttest.FileSHA256) {
 		t.Fatal("expected DetectFileChangeWithHash to catch same-size same-mtime tamper")
+	}
+}
+
+func TestBuildRecordsSinglePassMetadataAndChangeDetection(t *testing.T) {
+	t.Parallel()
+
+	// Assembled at runtime so the bare literal never appears in source.
+	token := "ghp" + "_abcdefghijklmnopqrstuvwxyz0123456789"
+	path := filepath.Join(t.TempDir(), "export.jsonl")
+	original := []byte(
+		`{"record_id":"rec-1","origin":"codex","grouping":"codex:demo","model":"gpt-5","usage":{"input_tokens":10,"output_tokens":5},"turns":[{"role":"user","text":"hello Jane Doe"}]}` + "\n" +
+			"\n" +
+			`{"record_id":"rec-2","origin":"codex","grouping":"codex:demo","model":"gpt-5","usage":{"input_tokens":20,"output_tokens":8},"turns":[{"role":"assistant","text":"token ` + token + `"}]}` + "\n",
+	)
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256(original)
+	wantSHA := "sha256:" + hex.EncodeToString(sum[:])
+
+	report, _, _, lastAttest, err := BuildRecords(
+		path,
+		"Jane Doe",
+		false,
+		"I ran the full-name scan for Jane Doe and confirmed all matches are intentional.",
+		"I reviewed for company and project references and found none requiring added redactions.",
+		"I performed a manual review of 20 records from the export and confirmed redactions.",
+	)
+	if err != nil {
+		t.Fatalf("BuildRecords: %v", err)
+	}
+	if lastAttest.FileSize != int64(len(original)) {
+		t.Fatalf("LastAttest.FileSize = %d, want %d", lastAttest.FileSize, len(original))
+	}
+	if lastAttest.FileSHA256 != wantSHA {
+		t.Fatalf("LastAttest.FileSHA256 = %q, want %q", lastAttest.FileSHA256, wantSHA)
+	}
+	if report.Summary.RecordCount != 2 {
+		t.Fatalf("Summary.RecordCount = %d, want 2", report.Summary.RecordCount)
+	}
+	if report.Summary.InputTokens != 30 || report.Summary.OutputTokens != 13 {
+		t.Fatalf("Summary tokens = (%d, %d), want (30, 13)", report.Summary.InputTokens, report.Summary.OutputTokens)
+	}
+	if report.NameScan.Count != 1 || lastAttest.FullNameMatches != 1 {
+		t.Fatalf("NameScan.Count=%d LastAttest.FullNameMatches=%d, want 1", report.NameScan.Count, lastAttest.FullNameMatches)
+	}
+	if report.Findings.TokenCount != 1 || !lastAttest.BuiltInFindings {
+		t.Fatalf("expected 1 token finding and BuiltInFindings=true, got findings=%+v builtIn=%v", report.Findings, lastAttest.BuiltInFindings)
+	}
+
+	if DetectFileChangeWithHash(path, lastAttest.FileSize, lastAttest.Timestamp, lastAttest.FileSHA256) {
+		t.Fatal("expected DetectFileChangeWithHash to report unchanged immediately after BuildRecords")
+	}
+
+	// Same-size rewrite must be detected immediately.
+	rewritten := append([]byte(nil), original...)
+	rewritten[len(rewritten)-4] = 'Z'
+	if len(rewritten) != len(original) {
+		t.Fatalf("test setup: rewritten length %d != original %d", len(rewritten), len(original))
+	}
+	if err := os.WriteFile(path, rewritten, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !DetectFileChangeWithHash(path, lastAttest.FileSize, lastAttest.Timestamp, lastAttest.FileSHA256) {
+		t.Fatal("expected DetectFileChangeWithHash to report changed after same-size rewrite")
 	}
 }

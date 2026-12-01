@@ -113,7 +113,7 @@ func newConfigureCommand(rt *runtime) *cobra.Command {
 	cmd.Flags().StringSliceVar(&redactions, "redact", nil, "literal string to redact")
 	cmd.Flags().StringSliceVar(&handles, "handle", nil, "handle to anonymize")
 	cmd.Flags().BoolVar(&confirmScope, "confirm-scope", false, "mark grouping selection as confirmed")
-	cmd.Flags().StringVar(&chatTemplateName, "chat-template-name", "", "default builtin chat template for transform (e.g. chatml, zephyr, vicuna)")
+	cmd.Flags().StringVar(&chatTemplateName, "chat-template-name", "", "default builtin chat template for transform (e.g. chatml, hermes, deepseekr1, llama4_json)")
 	cmd.Flags().StringVar(&chatTemplateFile, "chat-template-file", "", "default path to a custom chat template for transform")
 	cmd.Flags().StringVar(&chatTemplateBOSToken, "chat-template-bos-token", "", "default BOS token supplied to chat templates")
 	cmd.Flags().StringVar(&chatTemplateEOSToken, "chat-template-eos-token", "", "default EOS token supplied to chat templates")

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -286,5 +287,57 @@ func TestFileAndDirReturnPathsUnderAppName(t *testing.T) {
 	}
 	if filepath.Base(file) != DefaultFileName || filepath.Dir(file) != dir {
 		t.Fatalf("File() = %q, Dir() = %q", file, dir)
+	}
+}
+
+func TestMigrateRewritesDoublePrefixedUnknownExclusions(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default()
+	cfg.ExcludedGroupings = []string{
+		"codex:codex:unknown",
+		"opencode:opencode:unknown",
+		"openclaw:openclaw:unknown",
+		"cursor:cursor:unknown",
+		"codex:unknown",
+		"codex:codex:unknown",
+		"codex:my-repo",
+		"cursor:other:unknown",
+		"codex:codex:other",
+		"::unknown",
+	}
+
+	got := Migrate(cfg)
+	want := []string{
+		"::unknown",
+		"codex:codex:other",
+		"codex:my-repo",
+		"codex:unknown",
+		"cursor:other:unknown",
+		"cursor:unknown",
+		"openclaw:unknown",
+		"opencode:unknown",
+	}
+	if !slices.Equal(got.ExcludedGroupings, want) {
+		t.Fatalf("ExcludedGroupings = %v, want %v", got.ExcludedGroupings, want)
+	}
+}
+
+func TestLoadMigratesLegacyDoublePrefixedUnknownExclusions(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"excluded_groupings":["codex:codex:unknown","codex:unknown","codex:my-repo","cursor:cursor:unknown"]}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := []string{"codex:my-repo", "codex:unknown", "cursor:unknown"}
+	if !slices.Equal(loaded.ExcludedGroupings, want) {
+		t.Fatalf("ExcludedGroupings = %v, want %v", loaded.ExcludedGroupings, want)
 	}
 }

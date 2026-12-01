@@ -547,3 +547,62 @@ func TestTransformCommandAtomicOutputPreservesDestOnFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestTransformCommandOutputPermissions(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	inputPath := filepath.Join(dir, "in.jsonl")
+	rec := `{"record_id":"rec-1","origin":"test","grouping":"demo","model":"model","turns":[{"role":"user","text":"hi"}]}` + "\n"
+	if err := os.WriteFile(inputPath, []byte(rec), 0o644); err != nil {
+		t.Fatalf("write input: %v", err)
+	}
+
+	t.Run("new output file has mode 0644", func(t *testing.T) {
+		t.Parallel()
+		outputPath := filepath.Join(t.TempDir(), "out.jsonl")
+		cmd := newTransformCommand(&runtime{
+			configPath: filepath.Join(t.TempDir(), "config.json"),
+			stdout:     new(bytes.Buffer),
+			stderr:     new(bytes.Buffer),
+		})
+		cmd.SetArgs([]string{"--input", inputPath, "--output", outputPath, "--format", "canonical"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("transform: %v", err)
+		}
+		info, err := os.Stat(outputPath)
+		if err != nil {
+			t.Fatalf("stat output: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o644 {
+			t.Fatalf("new output file mode = %04o, want 0644", got)
+		}
+	})
+
+	t.Run("overwriting existing 0640 file preserves mode 0640", func(t *testing.T) {
+		t.Parallel()
+		outputPath := filepath.Join(t.TempDir(), "out.jsonl")
+		if err := os.WriteFile(outputPath, []byte("old\n"), 0o640); err != nil {
+			t.Fatalf("write existing: %v", err)
+		}
+		if err := os.Chmod(outputPath, 0o640); err != nil {
+			t.Fatalf("chmod existing: %v", err)
+		}
+		cmd := newTransformCommand(&runtime{
+			configPath: filepath.Join(t.TempDir(), "config.json"),
+			stdout:     new(bytes.Buffer),
+			stderr:     new(bytes.Buffer),
+		})
+		cmd.SetArgs([]string{"--input", inputPath, "--output", outputPath, "--format", "canonical"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("transform: %v", err)
+		}
+		info, err := os.Stat(outputPath)
+		if err != nil {
+			t.Fatalf("stat output: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o640 {
+			t.Fatalf("overwritten output file mode = %04o, want 0640", got)
+		}
+	})
+}

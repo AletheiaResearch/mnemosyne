@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/AletheiaResearch/mnemosyne/internal/config"
 	"github.com/AletheiaResearch/mnemosyne/internal/redact"
 	"github.com/AletheiaResearch/mnemosyne/internal/schema"
 	"github.com/AletheiaResearch/mnemosyne/internal/source"
@@ -292,6 +294,12 @@ func TestExtractReturnsSaveConfigError(t *testing.T) {
 		t.Fatalf("chmod cfgDir: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(cfgDir, 0o755) })
+	if probe, err := os.CreateTemp(cfgDir, "probe-*"); err == nil {
+		probeName := probe.Name()
+		_ = probe.Close()
+		_ = os.Remove(probeName)
+		t.Skip("directory stays writable after chmod 0o555; cannot force save failure")
+	}
 
 	outPath := filepath.Join(t.TempDir(), "canonical.jsonl")
 	rt := &runtime{
@@ -307,4 +315,209 @@ func TestExtractReturnsSaveConfigError(t *testing.T) {
 	); err == nil {
 		t.Fatal("expected extract to return error when saving config fails")
 	}
+}
+
+func TestExtractOutputPermissions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	projDir := filepath.Join(home, ".claude", "projects", "demo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "session.jsonl"), []byte(extractIsolateClaudecode), 0o644); err != nil {
+		t.Fatalf("write session: %v", err)
+	}
+
+	t.Run("new output file has mode 0644", func(t *testing.T) {
+		outPath := filepath.Join(t.TempDir(), "canonical.jsonl")
+		rt := &runtime{
+			configPath: filepath.Join(t.TempDir(), "config.json"),
+			logger:     newLogger(false),
+			stdout:     &bytes.Buffer{},
+			stderr:     &bytes.Buffer{},
+		}
+		if _, err := runExtract(t, rt,
+			"--scope", "claudecode",
+			"--include-all",
+			"--output", outPath,
+		); err != nil {
+			t.Fatalf("extract: %v", err)
+		}
+		info, err := os.Stat(outPath)
+		if err != nil {
+			t.Fatalf("stat output: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o644 {
+			t.Fatalf("new output file mode = %04o, want 0644", got)
+		}
+	})
+
+	t.Run("overwriting existing 0640 file preserves mode 0640", func(t *testing.T) {
+		outPath := filepath.Join(t.TempDir(), "canonical.jsonl")
+		if err := os.WriteFile(outPath, []byte("old\n"), 0o640); err != nil {
+			t.Fatalf("write existing: %v", err)
+		}
+		if err := os.Chmod(outPath, 0o640); err != nil {
+			t.Fatalf("chmod existing: %v", err)
+		}
+		rt := &runtime{
+			configPath: filepath.Join(t.TempDir(), "config.json"),
+			logger:     newLogger(false),
+			stdout:     &bytes.Buffer{},
+			stderr:     &bytes.Buffer{},
+		}
+		if _, err := runExtract(t, rt,
+			"--scope", "claudecode",
+			"--include-all",
+			"--output", outPath,
+		); err != nil {
+			t.Fatalf("extract: %v", err)
+		}
+		info, err := os.Stat(outPath)
+		if err != nil {
+			t.Fatalf("stat output: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o640 {
+			t.Fatalf("overwritten output file mode = %04o, want 0640", got)
+		}
+	})
+}
+
+func TestExtractCanceledPreservesOutputAndLastAttest(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	projDir := filepath.Join(home, ".claude", "projects", "demo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "session.jsonl"), []byte(extractIsolateClaudecode), 0o644); err != nil {
+		t.Fatalf("write session: %v", err)
+	}
+
+	outDir := t.TempDir()
+	outPath := filepath.Join(outDir, "canonical.jsonl")
+	const sentinel = "existing-attested-export\n"
+	if err := os.WriteFile(outPath, []byte(sentinel), 0o644); err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.Default()
+	cfg.PhaseMarker = config.PhaseCleared
+	cfg.LastAttest = &config.LastAttest{
+		Timestamp:  "2026-04-17T10:10:00Z",
+		FilePath:   outPath,
+		FileSize:   int64(len(sentinel)),
+		FileSHA256: "sha256:deadbeef",
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	rt := &runtime{
+		configPath: cfgPath,
+		logger:     newLogger(false),
+		stdout:     &bytes.Buffer{},
+		stderr:     &bytes.Buffer{},
+	}
+	cmd := newExtractCommand(rt)
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs([]string{
+		"--scope", "claudecode",
+		"--include-all",
+		"--output", outPath,
+	})
+	err := cmd.ExecuteContext(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+
+	gotOut, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if string(gotOut) != sentinel {
+		t.Fatalf("output was overwritten on canceled extract: got %q, want %q", string(gotOut), sentinel)
+	}
+
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if loaded.LastAttest == nil || loaded.LastAttest.FileSHA256 != "sha256:deadbeef" {
+		t.Fatalf("LastAttest was lost on canceled extract: %+v", loaded.LastAttest)
+	}
+	if loaded.PhaseMarker != config.PhaseCleared {
+		t.Fatalf("PhaseMarker = %q, want %q", loaded.PhaseMarker, config.PhaseCleared)
+	}
+}
+
+type cancelingSource struct {
+	name   string
+	cancel context.CancelFunc
+}
+
+func (s cancelingSource) Name() string { return s.name }
+func (s cancelingSource) Discover(context.Context) ([]source.Grouping, error) {
+	return []source.Grouping{{ID: "g1", DisplayLabel: s.name + ":demo"}}, nil
+}
+func (s cancelingSource) Extract(ctx context.Context, _ source.Grouping, _ source.ExtractionContext, _ func(schema.Record) error) error {
+	s.cancel()
+	return ctx.Err()
+}
+
+func TestRunExtractionReturnsParentContextErrOnCancellation(t *testing.T) {
+	t.Parallel()
+
+	pipeline, err := redact.New(redact.Options{})
+	if err != nil {
+		t.Fatalf("redact.New: %v", err)
+	}
+
+	newArgs := func(src source.Source) runExtractionArgs {
+		var out bytes.Buffer
+		return runExtractionArgs{
+			rt: &runtime{
+				logger: newLogger(false),
+				stdout: &bytes.Buffer{},
+				stderr: &bytes.Buffer{},
+			},
+			selections: []sourceSelection{
+				{src: src, grouping: source.Grouping{ID: "g1", DisplayLabel: src.Name() + ":demo"}},
+			},
+			pipeline:                 pipeline,
+			writer:                   bufio.NewWriter(&out),
+			summary:                  &extractSummary{PerModel: map[string]breakdown{}, PerGrouping: map[string]breakdown{}},
+			seenRecordIDs:            map[string]struct{}{},
+			seenVerifiedFingerprints: map[string]struct{}{},
+			addWarning:               func(string) {},
+		}
+	}
+
+	t.Run("canceled before first bucket", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := runExtraction(ctx, newArgs(stubSource{name: "stub"}))
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("canceled mid-bucket", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := runExtraction(ctx, newArgs(cancelingSource{name: "stub", cancel: cancel}))
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
 }

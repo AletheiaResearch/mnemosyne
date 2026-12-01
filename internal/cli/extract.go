@@ -190,15 +190,9 @@ func newExtractCommand(rt *runtime) *cobra.Command {
 			if err := writer.Flush(); err != nil {
 				return err
 			}
-			if err := tmpFile.Sync(); err != nil {
-				return err
-			}
-			if err := tmpFile.Close(); err != nil {
-				tmpFile = nil
-				return err
-			}
+			f := tmpFile
 			tmpFile = nil
-			if err := os.Rename(tmpPath, output); err != nil {
+			if err := commitTempFile(f, output); err != nil {
 				return err
 			}
 			committed = true
@@ -503,7 +497,10 @@ func runExtraction(parent context.Context, args runExtractionArgs) error {
 			break
 		}
 	}
-	return writeErr
+	if writeErr != nil {
+		return writeErr
+	}
+	return parent.Err()
 }
 
 func extractBucket(

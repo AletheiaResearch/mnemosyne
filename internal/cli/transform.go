@@ -104,15 +104,9 @@ func newTransformCommand(rt *runtime) *cobra.Command {
 			if err := transformRecords(in, tmpFile, serializer); err != nil {
 				return err
 			}
-			if err := tmpFile.Sync(); err != nil {
-				return err
-			}
-			if err := tmpFile.Close(); err != nil {
-				tmpFile = nil
-				return err
-			}
+			f := tmpFile
 			tmpFile = nil
-			if err := os.Rename(tmpPath, output); err != nil {
+			if err := commitTempFile(f, output); err != nil {
 				return err
 			}
 			committed = true

@@ -29,15 +29,24 @@ type Report struct {
 	ManualSampleCount int             `json:"manual_sample_count"`
 }
 
-func ScanFile(path string, fullName string, skipName bool) (Report, error) {
-	summary, err := card.SummarizeFile(path)
-	if err != nil {
-		return Report{}, err
-	}
+type byteCounter struct {
+	n int64
+}
 
+func (c *byteCounter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
+func ScanFile(path string, fullName string, skipName bool) (Report, error) {
+	report, _, _, err := scanFileWithDigest(path, fullName, skipName)
+	return report, err
+}
+
+func scanFileWithDigest(path, fullName string, skipName bool) (Report, int64, string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return Report{}, err
+		return Report{}, 0, "", err
 	}
 	defer file.Close()
 
@@ -47,16 +56,26 @@ func ScanFile(path string, fullName string, skipName bool) (Report, error) {
 	// a local-only safety check and must not touch the network.
 	pipeline, err := redact.New(redact.Options{})
 	if err != nil {
-		return Report{}, err
+		return Report{}, 0, "", err
 	}
+
+	hasher := sha256.New()
+	var counter byteCounter
+	reader := io.TeeReader(file, io.MultiWriter(hasher, &counter))
+
+	summarizer := card.NewSummarizer()
 	findings := redact.Findings{}
 	nameScan := NameScan{Skipped: skipName, FullName: fullName}
+	lowerName := strings.ToLower(fullName)
 
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), schema.MaxJSONLineBytes)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !skipName && fullName != "" && strings.Contains(strings.ToLower(line), strings.ToLower(fullName)) {
+		raw := scanner.Bytes()
+		summarizer.AddLine(raw)
+
+		line := string(raw)
+		if !skipName && fullName != "" && strings.Contains(strings.ToLower(line), lowerName) {
 			nameScan.Count++
 			if len(nameScan.Examples) < 5 {
 				nameScan.Examples = append(nameScan.Examples, excerpt(line))
@@ -68,13 +87,19 @@ func ScanFile(path string, fullName string, skipName bool) (Report, error) {
 			findings.HighEntropy = findings.HighEntropy[:15]
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return Report{}, 0, "", err
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		return Report{}, 0, "", err
+	}
 
 	return Report{
 		FilePath: path,
-		Summary:  summary,
+		Summary:  summarizer.Summary(),
 		NameScan: nameScan,
 		Findings: findings,
-	}, scanner.Err()
+	}, counter.n, "sha256:" + hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func excerpt(input string) string {
