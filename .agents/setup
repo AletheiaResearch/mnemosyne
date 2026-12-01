@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install Go matching the version in go.mod (falling back to the latest 1.27.x)
+# Install Go matching the version in go.mod (falling back to 1.27.4)
 # and pre-warm the Go module cache so builds and tests work immediately in orbs.
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,7 +33,10 @@ esac
 
 current_version=""
 if [[ -x /usr/local/go/bin/go ]]; then
-  current_version="$(/usr/local/go/bin/go env GOVERSION 2>/dev/null | sed 's/^go//' || true)"
+  # Force GOTOOLCHAIN=local so go reports the bundled toolchain version rather
+  # than auto-selecting a newer toolchain from go.mod while leaving an older
+  # /usr/local/go/bin/gofmt in place.
+  current_version="$(GOTOOLCHAIN=local /usr/local/go/bin/go env GOVERSION 2>/dev/null | sed 's/^go//' || true)"
 fi
 
 if [[ "$current_version" != "$want_version" ]]; then
@@ -43,8 +46,23 @@ if [[ "$current_version" != "$want_version" ]]; then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   curl -fsSL "$url" -o "${tmp}/${tarball}"
-  sudo rm -rf /usr/local/go
-  sudo tar -C /usr/local -xzf "${tmp}/${tarball}"
+  expected_sha="$(curl -fsSL "${url}.sha256" | tr -d '[:space:]')"
+  if [[ -z "$expected_sha" ]]; then
+    echo "empty sha256 checksum for ${tarball}" >&2
+    exit 1
+  fi
+  printf '%s  %s\n' "$expected_sha" "${tmp}/${tarball}" | sha256sum -c - >/dev/null
+  # Unpack into a sibling directory and swap atomically so a failed extract
+  # never leaves /usr/local/go deleted.
+  sudo rm -rf /usr/local/go.new
+  sudo mkdir -p /usr/local/go.new
+  sudo tar -C /usr/local/go.new --strip-components=1 -xzf "${tmp}/${tarball}"
+  sudo rm -rf /usr/local/go.old
+  if [[ -e /usr/local/go ]]; then
+    sudo mv /usr/local/go /usr/local/go.old
+  fi
+  sudo mv /usr/local/go.new /usr/local/go
+  sudo rm -rf /usr/local/go.old
   rm -rf "$tmp"
   trap - EXIT
 else
@@ -56,7 +74,8 @@ sudo ln -sf /usr/local/go/bin/go /usr/local/bin/go
 sudo ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 
 profile_marker="# mnemosyne Go toolchain"
-for rc in "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.profile"; do
+append_path_hook() {
+  local rc="$1"
   touch "$rc"
   if ! grep -Fqx "$profile_marker" "$rc" 2>/dev/null; then
     cat >> "$rc" <<'EOF'
@@ -65,10 +84,26 @@ for rc in "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.profile"; do
 export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
 EOF
   fi
+}
+
+# Interactive non-login shells read ~/.bashrc.
+append_path_hook "$HOME/.bashrc"
+
+# For Bash login shells, update whichever login profile is already active rather
+# than creating ~/.bash_profile when ~/.profile exists (which would shadow ~/.profile).
+login_updated=false
+for rc in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+  if [[ -f "$rc" ]]; then
+    append_path_hook "$rc"
+    login_updated=true
+  fi
 done
+if [[ "$login_updated" == false ]]; then
+  append_path_hook "$HOME/.profile"
+fi
 
 export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
-log "Go ready: $(go version)"
+log "Go ready: $(GOTOOLCHAIN=local go version)"
 
 if [[ -f go.mod ]]; then
   log "Warming Go module cache..."
