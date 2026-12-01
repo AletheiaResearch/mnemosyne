@@ -87,13 +87,6 @@ func (s *runlogScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 	}
 	if s.vpReady {
-		if wheel, ok := msg.(tea.MouseWheelMsg); ok {
-			btn := wheel.Mouse().Button
-			if (btn == tea.MouseWheelUp && s.viewport.AtTop()) ||
-				(btn == tea.MouseWheelDown && s.viewport.AtBottom()) {
-				return s, nil
-			}
-		}
 		var cmd tea.Cmd
 		s.viewport, cmd = s.viewport.Update(msg)
 		return s, cmd

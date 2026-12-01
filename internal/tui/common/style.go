@@ -59,6 +59,8 @@ func IsDarkTheme() bool {
 
 // SetTheme refreshes the adaptive palette and shared styles for either a dark
 // or light terminal background (typically driven by tea.BackgroundColorMsg).
+// It mutates package-level styles and is not safe for concurrent use; call it
+// only from Bubble Tea's single-threaded Update loop (or sequential tests).
 func SetTheme(isDark bool) {
 	darkTheme = isDark
 	lightDark := lipgloss.LightDark(isDark)

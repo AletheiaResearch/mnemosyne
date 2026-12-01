@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -90,6 +91,7 @@ type formScreen struct {
 	configPath  string
 	fields      []formField
 	focus       int
+	fieldOffset int
 	running     bool
 	lastArgs    []string
 	output      string
@@ -385,11 +387,6 @@ func (s *formScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 
 	case tea.MouseWheelMsg:
 		if s.outputReady {
-			btn := msg.Mouse().Button
-			if (btn == tea.MouseWheelUp && s.outputVP.AtTop()) ||
-				(btn == tea.MouseWheelDown && s.outputVP.AtBottom()) {
-				return s, nil
-			}
 			var cmd tea.Cmd
 			s.outputVP, cmd = s.outputVP.Update(msg)
 			return s, cmd
@@ -457,10 +454,8 @@ func (s *formScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 func (s *formScreen) View() string {
 	header := lipgloss.JoinVertical(lipgloss.Left,
 		common.TitleStyle.Render(s.title),
-		common.SubtitleStyle.Render(s.intro),
+		common.SubtitleStyle.Width(s.contentWidth()).Render(s.intro),
 	)
-
-	fieldsPanel := common.Panel("Inputs", s.renderFields(), s.contentWidth())
 
 	var status string
 	if len(s.lastArgs) > 0 {
@@ -469,6 +464,9 @@ func (s *formScreen) View() string {
 	if s.running {
 		status = common.AccentStyle.Render("Running…") + "  " + common.MutedStyle.Render(commandPreview(s.lastArgs))
 	}
+
+	hasOutput := s.err != "" || strings.TrimSpace(s.output) != ""
+	fieldsPanel := common.Panel("Inputs", s.renderFields(s.maxFieldRows(header, status, hasOutput)), s.contentWidth())
 
 	var output string
 	if s.err != "" {
@@ -516,10 +514,124 @@ func (s *formScreen) maxLabelWidth() int {
 	return max
 }
 
-func (s *formScreen) renderFields() string {
+// maxFieldRows computes the maximum number of inner lines the Inputs panel may
+// occupy within s.height while keeping the header, panel chrome, and minimal
+// status/output rows visible. Returns 0 when s.height is uninitialized.
+func (s *formScreen) maxFieldRows(header, status string, hasOutput bool) int {
+	if s.height <= 0 {
+		return 0
+	}
+	// header + blank separator + panel title + panel top/bottom border
+	used := lipgloss.Height(header) + 1 + 3
+	if status != "" {
+		used += 1 + lipgloss.Height(lipgloss.NewStyle().Width(s.contentWidth()).Render(status))
+	}
+	if hasOutput {
+		// blank separator + output panel title + top/bottom border + minimum 3 viewport rows
+		used += 1 + 1 + 2 + 3
+	}
+	avail := s.height - used
+	if avail < 1 {
+		return 1
+	}
+	return avail
+}
+
+// ensureFocusVisible adjusts s.fieldOffset so s.focus is always inside the
+// returned [start, end) field slice, budgeting rows for compact scroll
+// indicators when len(s.fields) exceeds maxRows. A non-positive maxRows
+// disables windowing.
+func (s *formScreen) ensureFocusVisible(maxRows int) (start, end int, showUp, showDown bool) {
+	n := len(s.fields)
+	if n == 0 {
+		s.fieldOffset = 0
+		return 0, 0, false, false
+	}
+	focus := s.focus
+	if focus < 0 {
+		focus = 0
+	} else if focus >= n {
+		focus = n - 1
+	}
+
+	if maxRows <= 0 || n <= maxRows {
+		s.fieldOffset = 0
+		return 0, n, false, false
+	}
+	if maxRows == 1 {
+		s.fieldOffset = focus
+		return focus, focus + 1, false, false
+	}
+	if maxRows == 2 {
+		s.fieldOffset = focus
+		if focus+1 < n {
+			return focus, focus + 1, false, true
+		}
+		return focus, focus + 1, true, false
+	}
+
+	// maxRows >= 3 and n > maxRows, so maxTopStart >= 2. Avoid leaving a
+	// single hidden row at the top or bottom because an "↑/↓ 1 more" line costs
+	// the same row as rendering that field directly.
+	maxTopStart := n - (maxRows - 1)
+	if s.fieldOffset < 0 || s.fieldOffset == 1 {
+		s.fieldOffset = 0
+	}
+	if s.fieldOffset > maxTopStart {
+		s.fieldOffset = maxTopStart
+	}
+
+	if focus < s.fieldOffset {
+		s.fieldOffset = focus
+		if s.fieldOffset == 1 {
+			s.fieldOffset = 0
+		}
+	}
+
+	windowEnd := func(offset int) int {
+		if offset == 0 {
+			return maxRows - 1
+		}
+		if offset >= maxTopStart {
+			return n
+		}
+		return offset + maxRows - 2
+	}
+
+	if focus >= windowEnd(s.fieldOffset) {
+		s.fieldOffset = focus - (maxRows - 2) + 1
+		if s.fieldOffset > maxTopStart {
+			s.fieldOffset = maxTopStart
+		}
+	}
+
+	start = s.fieldOffset
+	end = windowEnd(start)
+	return start, end, start > 0, end < n
+}
+
+func (s *formScreen) renderFields(maxRows int) string {
+	if len(s.fields) == 0 {
+		return ""
+	}
+	budget := maxRows
+	showHelp := true
+	if maxRows > 0 && s.focus >= 0 && s.focus < len(s.fields) && s.fields[s.focus].help != "" {
+		if maxRows == 1 {
+			showHelp = false
+		} else {
+			budget = maxRows - 1
+		}
+	}
+	start, end, showUp, showDown := s.ensureFocusVisible(budget)
+
 	keyW := s.maxLabelWidth() + 2
-	lines := []string{}
-	for i, f := range s.fields {
+	lines := make([]string, 0, end-start+2)
+	if showUp {
+		lines = append(lines, common.MutedStyle.Render(fmt.Sprintf("  ↑ %d more", start)))
+	}
+	for i := start; i < end; i++ {
+		f := s.fields[i]
 		prefix := "  "
 		labelStyle := common.LabelStyle
 		if i == s.focus {
@@ -539,17 +651,20 @@ func (s *formScreen) renderFields() string {
 		}
 		label := labelStyle.Width(keyW).Render(f.label)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, prefix, label, " ", value))
-		if f.help != "" && i == s.focus {
+		if showHelp && f.help != "" && i == s.focus {
 			lines = append(lines, common.MutedStyle.Render("    "+f.help))
 		}
+	}
+	if showDown {
+		lines = append(lines, common.MutedStyle.Render(fmt.Sprintf("  ↓ %d more", len(s.fields)-end)))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (s *formScreen) resizeFields() {
 	keyW := s.maxLabelWidth() + 2
-	// contentWidth - panel border(2) - panel padding(2) - prefix(2) - label(keyW) - space(1)
-	tiWidth := s.contentWidth() - keyW - 7
+	// contentWidth - panel border(2) - panel padding(2) - prefix(2) - label(keyW) - space(1) - cursor(1)
+	tiWidth := s.contentWidth() - keyW - 8
 	if tiWidth < 12 {
 		tiWidth = 12
 	}
