@@ -10,20 +10,10 @@ func marshalPretty(value any) ([]byte, error) {
 	return json.MarshalIndent(value, "", "  ")
 }
 
-func targetFileMode(dest string) (os.FileMode, error) {
-	info, err := os.Stat(dest)
-	if err == nil {
-		return info.Mode().Perm(), nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return 0o644, nil
-	}
-	return 0, err
-}
-
-// commitTempFile applies dest's existing permissions (or 0644 when creating a
-// new file) to tmpFile, syncs, closes, and atomically renames it into place.
-// On any error, tmpFile is closed (if still open) and removed.
+// commitTempFile preserves dest's existing permissions when overwriting (leaving
+// newly created files at os.CreateTemp's 0600 mode so exports stay private even
+// under a restrictive umask), syncs, closes, and atomically renames tmpFile
+// into place. On any error, tmpFile is closed (if still open) and removed.
 func commitTempFile(tmpFile *os.File, dest string) error {
 	tmpPath := tmpFile.Name()
 	closed := false
@@ -34,12 +24,12 @@ func commitTempFile(tmpFile *os.File, dest string) error {
 		_ = os.Remove(tmpPath)
 	}
 
-	mode, err := targetFileMode(dest)
-	if err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmpFile.Chmod(mode); err != nil {
+	if info, err := os.Stat(dest); err == nil {
+		if err := tmpFile.Chmod(info.Mode().Perm()); err != nil {
+			cleanup()
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		cleanup()
 		return err
 	}

@@ -329,7 +329,7 @@ func TestExtractOutputPermissions(t *testing.T) {
 		t.Fatalf("write session: %v", err)
 	}
 
-	t.Run("new output file has mode 0644", func(t *testing.T) {
+	t.Run("new output file stays private at mode 0600", func(t *testing.T) {
 		outPath := filepath.Join(t.TempDir(), "canonical.jsonl")
 		rt := &runtime{
 			configPath: filepath.Join(t.TempDir(), "config.json"),
@@ -348,8 +348,8 @@ func TestExtractOutputPermissions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat output: %v", err)
 		}
-		if got := info.Mode().Perm(); got != 0o644 {
-			t.Fatalf("new output file mode = %04o, want 0644", got)
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("new output file mode = %04o, want 0600", got)
 		}
 	})
 
