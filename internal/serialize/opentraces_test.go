@@ -93,8 +93,8 @@ func TestOpenTracesFullRecord(t *testing.T) {
 
 	payload := serializeOpenTraces(t, record)
 
-	if payload.SchemaVersion != "0.7.0" {
-		t.Errorf("SchemaVersion = %q, want %q", payload.SchemaVersion, "0.7.0")
+	if payload.SchemaVersion != "0.9.0" {
+		t.Errorf("SchemaVersion = %q, want %q", payload.SchemaVersion, "0.9.0")
 	}
 	if payload.TraceID != goldenRec1TraceID {
 		t.Errorf("TraceID = %q, want %q", payload.TraceID, goldenRec1TraceID)

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/config"
 	"github.com/AletheiaResearch/mnemosyne/internal/tui/common"
@@ -52,7 +52,13 @@ func (s *runlogScreen) SetSize(width, height int) {
 	s.resizeViewport()
 }
 
-func (s *runlogScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (s *runlogScreen) RefreshTheme() {
+	if s.vpReady {
+		s.viewport.SetContent(s.renderBody())
+	}
+}
+
+func (s *runlogScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case commandResultMsg:
 		s.running = false
@@ -72,7 +78,7 @@ func (s *runlogScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		s.refreshContent()
 		return s, nil
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if msg.String() == "r" && !s.running {
 			s.running = true
 			s.err = ""
@@ -81,12 +87,6 @@ func (s *runlogScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if s.vpReady {
-		if wheel, ok := msg.(tea.MouseMsg); ok {
-			if (wheel.Button == tea.MouseButtonWheelUp && s.viewport.AtTop()) ||
-				(wheel.Button == tea.MouseButtonWheelDown && s.viewport.AtBottom()) {
-				return s, nil
-			}
-		}
 		var cmd tea.Cmd
 		s.viewport, cmd = s.viewport.Update(msg)
 		return s, cmd
@@ -265,7 +265,7 @@ func (s *runlogScreen) refreshContent() {
 		if w < 20 {
 			w = 20
 		}
-		s.viewport = viewport.New(w, 4)
+		s.viewport = viewport.New(viewport.WithWidth(w), viewport.WithHeight(4))
 		s.vpReady = true
 	}
 	s.viewport.SetContent(s.renderBody())
@@ -279,7 +279,7 @@ func (s *runlogScreen) resizeViewport() {
 	if w < 20 {
 		w = 20
 	}
-	s.viewport.Width = w
+	s.viewport.SetWidth(w)
 	s.viewport.SetContent(s.renderBody())
 }
 
@@ -291,7 +291,7 @@ func (s *runlogScreen) layoutViewport(header string) {
 	if h < 4 {
 		h = 4
 	}
-	s.viewport.Height = h
+	s.viewport.SetHeight(h)
 }
 
 func statementOrNone(s string) string {

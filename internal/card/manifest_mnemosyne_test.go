@@ -25,7 +25,7 @@ func TestRenderManifest_RoundTrip(t *testing.T) {
 		ConfigFingerprint:   "sha256:cfg",
 		AttachImages:        true,
 		RecordCount:         2,
-		Attestation: &ManifestAttestion{
+		Attestation: &ManifestAttestation{
 			Timestamp:       "2026-04-18T11:58:00Z",
 			FullNameScanned: true,
 		},

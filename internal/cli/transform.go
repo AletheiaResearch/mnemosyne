@@ -86,13 +86,31 @@ func newTransformCommand(rt *runtime) *cobra.Command {
 				}
 			}
 
-			out, err := os.Create(output)
+			tmpFile, err := os.CreateTemp(filepath.Dir(output), ".mnemosyne-*.tmp")
 			if err != nil {
 				return err
 			}
-			defer out.Close()
+			tmpPath := tmpFile.Name()
+			committed := false
+			defer func() {
+				if tmpFile != nil {
+					_ = tmpFile.Close()
+				}
+				if !committed {
+					_ = os.Remove(tmpPath)
+				}
+			}()
 
-			return transformRecords(in, out, serializer)
+			if err := transformRecords(in, tmpFile, serializer); err != nil {
+				return err
+			}
+			f := tmpFile
+			tmpFile = nil
+			if err := commitTempFile(f, output); err != nil {
+				return err
+			}
+			committed = true
+			return nil
 		},
 	}
 

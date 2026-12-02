@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/schema"
 	"github.com/AletheiaResearch/mnemosyne/internal/source"
@@ -15,6 +16,10 @@ import (
 type Source struct {
 	activeRoot  string
 	archiveRoot string
+
+	mu           sync.Mutex
+	groupIndex   map[string][]string
+	groupIndexOK bool
 }
 
 func New(activeRoot, archiveRoot string) *Source {
@@ -31,51 +36,81 @@ func (s *Source) Name() string {
 	return "codex"
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
-	files, err := s.sessionFiles()
+// buildIndex memoizes the grouping-to-files index for the lifetime of this
+// Source so that Discover and the per-grouping Extract calls share a single
+// directory walk and header probe rather than rescanning every JSONL file per
+// grouping. mnemosyne runs one extraction pass per process, so a discovery
+// snapshot taken on first use is the desired semantics.
+func (s *Source) buildIndex(ctx context.Context) (map[string][]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.groupIndexOK {
+		return s.groupIndex, nil
+	}
+
+	files, err := s.sessionFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	type aggregate struct {
-		records int
-		bytes   int64
-	}
-	grouped := make(map[string]*aggregate)
+	index := make(map[string][]string)
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		groupID := s.probeGrouping(path)
-		if grouped[groupID] == nil {
-			grouped[groupID] = &aggregate{}
-		}
-		grouped[groupID].records++
-		if info, err := os.Stat(path); err == nil {
-			grouped[groupID].bytes += info.Size()
-		}
+		index[groupID] = append(index[groupID], path)
+	}
+	s.groupIndex = index
+	s.groupIndexOK = true
+	return s.groupIndex, nil
+}
+
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	index, err := s.buildIndex(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	groupings := make([]source.Grouping, 0, len(grouped))
-	for id, agg := range grouped {
-		label := id
+	groupings := make([]source.Grouping, 0, len(index))
+	for id, paths := range index {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var bytes int64
+		for _, path := range paths {
+			if info, err := os.Stat(path); err == nil {
+				bytes += info.Size()
+			}
+		}
+		displayLabel := id
 		if id != source.EstimateUnknownLabel(s.Name()) {
-			label = filepath.Base(id)
+			displayLabel = "codex:" + filepath.Base(id)
 		}
 		groupings = append(groupings, source.Grouping{
 			ID:               id,
-			DisplayLabel:     "codex:" + label,
+			DisplayLabel:     displayLabel,
 			Origin:           s.Name(),
-			EstimatedRecords: agg.records,
-			EstimatedBytes:   agg.bytes,
+			EstimatedRecords: len(paths),
+			EstimatedBytes:   bytes,
 		})
 	}
 	return groupings, nil
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
-	files, err := s.sessionFiles()
+	index, err := s.buildIndex(ctx)
 	if err != nil {
 		return err
 	}
-	for _, path := range files {
+
+	for _, path := range index[grouping.ID] {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		record, err := s.parseFile(path)
 		if err != nil {
 			source.ReportWarning(extractCtx, "codex skipped %s: %v", path, err)
@@ -99,12 +134,15 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 	return nil
 }
 
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
-	files, err := s.sessionFiles()
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	files, err := s.sessionFiles(ctx)
 	if err != nil {
 		return schema.Record{}, false, err
 	}
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return schema.Record{}, false, err
+		}
 		if filepath.Base(path) != sessionID+".jsonl" {
 			continue
 		}
@@ -119,9 +157,12 @@ func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Reco
 	return schema.Record{}, false, nil
 }
 
-func (s *Source) sessionFiles() ([]string, error) {
+func (s *Source) sessionFiles(ctx context.Context) ([]string, error) {
 	all := make([]string, 0)
 	for _, root := range []string{s.activeRoot, s.archiveRoot} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		files, err := source.CollectFiles(root, func(path string, _ os.DirEntry) bool {
 			return filepath.Ext(path) == ".jsonl"
 		})
@@ -133,6 +174,9 @@ func (s *Source) sessionFiles() ([]string, error) {
 	return all, nil
 }
 
+// probeGrouping scans a session file for its working directory. Unreadable
+// files fall into the unknown grouping so Discover still accounts for them and
+// Extract surfaces the read error when that grouping is extracted.
 func (s *Source) probeGrouping(path string) string {
 	groupID := source.EstimateUnknownLabel(s.Name())
 	_ = source.ReadJSONLines(path, func(_ int, raw []byte) error {
@@ -143,12 +187,12 @@ func (s *Source) probeGrouping(path string) string {
 		payload := source.ExtractMap(line, "payload")
 		switch source.ExtractString(line, "type") {
 		case "session_meta":
-			if cwd := source.ExtractString(payload, "cwd"); cwd != "" {
+			if cwd := source.ExtractString(payload, "cwd"); strings.TrimSpace(cwd) != "" {
 				groupID = cwd
 				return os.ErrClosed
 			}
 		case "turn_context":
-			if cwd := source.ExtractString(payload, "cwd"); cwd != "" {
+			if cwd := source.ExtractString(payload, "cwd"); strings.TrimSpace(cwd) != "" {
 				groupID = cwd
 				return os.ErrClosed
 			}

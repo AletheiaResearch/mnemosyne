@@ -1,14 +1,15 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/attest"
 	"github.com/AletheiaResearch/mnemosyne/internal/config"
@@ -37,16 +38,26 @@ type formField struct {
 	enabled     bool
 }
 
+func applyTextInputStyles(ti *textinput.Model) {
+	styles := textinput.DefaultStyles(common.IsDarkTheme())
+	placeholderStyle := lipgloss.NewStyle().Foreground(common.ColorSubtle)
+	textStyle := lipgloss.NewStyle().Foreground(common.ColorText)
+	styles.Focused.Placeholder = placeholderStyle
+	styles.Blurred.Placeholder = placeholderStyle
+	styles.Focused.Text = textStyle
+	styles.Blurred.Text = textStyle
+	styles.Cursor.Color = common.ColorBrand
+	ti.SetStyles(styles)
+}
+
 func textField(label, value, placeholder string) formField {
 	ti := textinput.New()
 	ti.Prompt = ""
 	ti.Placeholder = placeholder
 	ti.CharLimit = 0
-	ti.Width = 40
+	ti.SetWidth(40)
 	ti.SetValue(value)
-	ti.PlaceholderStyle = lipgloss.NewStyle().Foreground(common.ColorSubtle)
-	ti.TextStyle = lipgloss.NewStyle().Foreground(common.ColorText)
-	ti.Cursor.Style = lipgloss.NewStyle().Foreground(common.ColorBrand)
+	applyTextInputStyles(&ti)
 	return formField{
 		label:       label,
 		kind:        fieldText,
@@ -80,6 +91,7 @@ type formScreen struct {
 	configPath  string
 	fields      []formField
 	focus       int
+	fieldOffset int
 	running     bool
 	lastArgs    []string
 	output      string
@@ -98,7 +110,18 @@ func (s *formScreen) SetSize(width, height int) {
 	s.resizeOutput()
 }
 
-func newScreen(key screenKey, configPath string) tea.Model {
+func (s *formScreen) RefreshTheme() {
+	for i := range s.fields {
+		if s.fields[i].kind == fieldText {
+			applyTextInputStyles(&s.fields[i].text)
+		}
+	}
+	if s.outputReady {
+		s.outputVP.SetContent(s.viewportContent())
+	}
+}
+
+func newScreen(key screenKey, configPath string) screen {
 	cfg, _ := config.Load(configPath)
 	switch key {
 	case screenSurvey:
@@ -118,7 +141,7 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				textField("Literal Redactions", strings.Join(cfg.CustomRedactions, ", "), "secret-token"),
 				textField("Handles", strings.Join(cfg.CustomHandles, ", "), "octocat"),
 				boolField("Confirm Scope", cfg.ScopeConfirmed),
-				textField("Chat Template", tmpl.Name, "chatml, zephyr, vicuna"),
+				textField("Chat Template", tmpl.Name, "chatml, hermes, deepseekr1, llama4_json"),
 				textField("Chat Template File", tmpl.File, "path/to/custom.tmpl"),
 				textField("BOS Token", tmpl.BOSToken, "<s>"),
 				textField("EOS Token", tmpl.EOSToken, "</s>"),
@@ -164,6 +187,9 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				textField("Output Path", defaultOutput, "exports/mnemosyne-YYYYMMDDTHHMMSSZ.jsonl"),
 				boolField("Include All Groupings", false),
 				boolField("Omit Reasoning", false),
+				boolField("Isolate Export", cfg.IsolateExport),
+				boolField("Attach Images", cfg.AttachImages),
+				boolField("Verify Secrets", false),
 			},
 			buildArgs: func(s *formScreen) []string {
 				args := []string{"extract"}
@@ -178,6 +204,19 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				}
 				if s.fields[3].enabled {
 					args = append(args, "--no-reasoning")
+				}
+				if s.fields[4].enabled {
+					args = append(args, "--isolate=true")
+				} else {
+					args = append(args, "--isolate=false")
+				}
+				if s.fields[5].enabled {
+					args = append(args, "--attach-images=true")
+				} else {
+					args = append(args, "--attach-images=false")
+				}
+				if s.fields[6].enabled {
+					args = append(args, "--verify-secrets")
 				}
 				return args
 			},
@@ -230,6 +269,7 @@ func newScreen(key screenKey, configPath string) tea.Model {
 			fields: []formField{
 				textField("Dataset Repo", cfg.DestinationRepo, "username/mnemosyne-traces"),
 				textField("Publication Attestation", "", attest.DefaultPublishAttestationPlaceholder),
+				boolField("Isolate Export", cfg.IsolateExport),
 			},
 			buildArgs: func(s *formScreen) []string {
 				args := []string{"publish"}
@@ -238,6 +278,11 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				}
 				if value := strings.TrimSpace(s.fields[1].Value()); value != "" {
 					args = append(args, "--publish-attestation", value)
+				}
+				if s.fields[2].enabled {
+					args = append(args, "--isolate=true")
+				} else {
+					args = append(args, "--isolate=false")
 				}
 				return args
 			},
@@ -252,11 +297,13 @@ func newScreen(key screenKey, configPath string) tea.Model {
 				textField("Input Path", "", "exports/mnemosyne.jsonl"),
 				textField("Output Path", "", "exports/mnemosyne-flat.jsonl"),
 				textField("Format", "canonical", "canonical"),
-				textField("Chat Template", tmpl.Name, "chatml, zephyr, vicuna"),
+				textField("Chat Template", tmpl.Name, "chatml, hermes, deepseekr1, llama4_json"),
 				textField("Chat Template File", tmpl.File, "path/to/custom.tmpl"),
 				textField("BOS Token", tmpl.BOSToken, "<s>"),
 				textField("EOS Token", tmpl.EOSToken, "</s>"),
 				boolField("Add Generation Prompt", tmpl.AddGenerationPrompt),
+				textField("Tools File", "", "path/to/tools.json"),
+				boolField("Skip Tools", false),
 			},
 			buildArgs: func(s *formScreen) []string {
 				args := []string{"transform"}
@@ -287,6 +334,12 @@ func newScreen(key screenKey, configPath string) tea.Model {
 					args = append(args, "--add-generation-prompt=true")
 				} else {
 					args = append(args, "--add-generation-prompt=false")
+				}
+				if value := strings.TrimSpace(s.fields[8].Value()); value != "" {
+					args = append(args, "--tools-file", value)
+				}
+				if s.fields[9].enabled {
+					args = append(args, "--no-tools")
 				}
 				return args
 			},
@@ -323,7 +376,7 @@ func (s *formScreen) Init() tea.Cmd {
 	return nil
 }
 
-func (s *formScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (s *formScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case commandResultMsg:
 		s.running = false
@@ -332,7 +385,15 @@ func (s *formScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.refreshOutput()
 		return s, nil
 
-	case tea.KeyMsg:
+	case tea.MouseWheelMsg:
+		if s.outputReady {
+			var cmd tea.Cmd
+			s.outputVP, cmd = s.outputVP.Update(msg)
+			return s, cmd
+		}
+		return s, nil
+
+	case tea.KeyPressMsg:
 		if len(s.fields) == 0 {
 			return s, nil
 		}
@@ -361,7 +422,7 @@ func (s *formScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return s, runCommand(s.configPath, s.lastArgs...)
 			}
 			return s, nil
-		case " ":
+		case "space", " ":
 			if s.fields[s.focus].kind == fieldBool {
 				s.fields[s.focus].enabled = !s.fields[s.focus].enabled
 				return s, nil
@@ -393,10 +454,8 @@ func (s *formScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (s *formScreen) View() string {
 	header := lipgloss.JoinVertical(lipgloss.Left,
 		common.TitleStyle.Render(s.title),
-		common.SubtitleStyle.Render(s.intro),
+		common.SubtitleStyle.Width(s.contentWidth()).Render(s.intro),
 	)
-
-	fieldsPanel := common.Panel("Inputs", s.renderFields(), s.contentWidth())
 
 	var status string
 	if len(s.lastArgs) > 0 {
@@ -405,6 +464,9 @@ func (s *formScreen) View() string {
 	if s.running {
 		status = common.AccentStyle.Render("Running…") + "  " + common.MutedStyle.Render(commandPreview(s.lastArgs))
 	}
+
+	hasOutput := s.err != "" || strings.TrimSpace(s.output) != ""
+	fieldsPanel := common.Panel("Inputs", s.renderFields(s.maxFieldRows(header, status, hasOutput)), s.contentWidth())
 
 	var output string
 	if s.err != "" {
@@ -452,10 +514,124 @@ func (s *formScreen) maxLabelWidth() int {
 	return max
 }
 
-func (s *formScreen) renderFields() string {
+// maxFieldRows computes the maximum number of inner lines the Inputs panel may
+// occupy within s.height while keeping the header, panel chrome, and minimal
+// status/output rows visible. Returns 0 when s.height is uninitialized.
+func (s *formScreen) maxFieldRows(header, status string, hasOutput bool) int {
+	if s.height <= 0 {
+		return 0
+	}
+	// header + blank separator + panel title + panel top/bottom border
+	used := lipgloss.Height(header) + 1 + 3
+	if status != "" {
+		used += 1 + lipgloss.Height(lipgloss.NewStyle().Width(s.contentWidth()).Render(status))
+	}
+	if hasOutput {
+		// blank separator + output panel title + top/bottom border + minimum 3 viewport rows
+		used += 1 + 1 + 2 + 3
+	}
+	avail := s.height - used
+	if avail < 1 {
+		return 1
+	}
+	return avail
+}
+
+// ensureFocusVisible adjusts s.fieldOffset so s.focus is always inside the
+// returned [start, end) field slice, budgeting rows for compact scroll
+// indicators when len(s.fields) exceeds maxRows. A non-positive maxRows
+// disables windowing.
+func (s *formScreen) ensureFocusVisible(maxRows int) (start, end int, showUp, showDown bool) {
+	n := len(s.fields)
+	if n == 0 {
+		s.fieldOffset = 0
+		return 0, 0, false, false
+	}
+	focus := s.focus
+	if focus < 0 {
+		focus = 0
+	} else if focus >= n {
+		focus = n - 1
+	}
+
+	if maxRows <= 0 || n <= maxRows {
+		s.fieldOffset = 0
+		return 0, n, false, false
+	}
+	if maxRows == 1 {
+		s.fieldOffset = focus
+		return focus, focus + 1, false, false
+	}
+	if maxRows == 2 {
+		s.fieldOffset = focus
+		if focus+1 < n {
+			return focus, focus + 1, false, true
+		}
+		return focus, focus + 1, true, false
+	}
+
+	// maxRows >= 3 and n > maxRows, so maxTopStart >= 2. Avoid leaving a
+	// single hidden row at the top or bottom because an "↑/↓ 1 more" line costs
+	// the same row as rendering that field directly.
+	maxTopStart := n - (maxRows - 1)
+	if s.fieldOffset < 0 || s.fieldOffset == 1 {
+		s.fieldOffset = 0
+	}
+	if s.fieldOffset > maxTopStart {
+		s.fieldOffset = maxTopStart
+	}
+
+	if focus < s.fieldOffset {
+		s.fieldOffset = focus
+		if s.fieldOffset == 1 {
+			s.fieldOffset = 0
+		}
+	}
+
+	windowEnd := func(offset int) int {
+		if offset == 0 {
+			return maxRows - 1
+		}
+		if offset >= maxTopStart {
+			return n
+		}
+		return offset + maxRows - 2
+	}
+
+	if focus >= windowEnd(s.fieldOffset) {
+		s.fieldOffset = focus - (maxRows - 2) + 1
+		if s.fieldOffset > maxTopStart {
+			s.fieldOffset = maxTopStart
+		}
+	}
+
+	start = s.fieldOffset
+	end = windowEnd(start)
+	return start, end, start > 0, end < n
+}
+
+func (s *formScreen) renderFields(maxRows int) string {
+	if len(s.fields) == 0 {
+		return ""
+	}
+	budget := maxRows
+	showHelp := true
+	if maxRows > 0 && s.focus >= 0 && s.focus < len(s.fields) && s.fields[s.focus].help != "" {
+		if maxRows == 1 {
+			showHelp = false
+		} else {
+			budget = maxRows - 1
+		}
+	}
+	start, end, showUp, showDown := s.ensureFocusVisible(budget)
+
 	keyW := s.maxLabelWidth() + 2
-	lines := []string{}
-	for i, f := range s.fields {
+	lines := make([]string, 0, end-start+2)
+	if showUp {
+		lines = append(lines, common.MutedStyle.Render(fmt.Sprintf("  ↑ %d more", start)))
+	}
+	for i := start; i < end; i++ {
+		f := s.fields[i]
 		prefix := "  "
 		labelStyle := common.LabelStyle
 		if i == s.focus {
@@ -475,23 +651,26 @@ func (s *formScreen) renderFields() string {
 		}
 		label := labelStyle.Width(keyW).Render(f.label)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, prefix, label, " ", value))
-		if f.help != "" && i == s.focus {
+		if showHelp && f.help != "" && i == s.focus {
 			lines = append(lines, common.MutedStyle.Render("    "+f.help))
 		}
+	}
+	if showDown {
+		lines = append(lines, common.MutedStyle.Render(fmt.Sprintf("  ↓ %d more", len(s.fields)-end)))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (s *formScreen) resizeFields() {
 	keyW := s.maxLabelWidth() + 2
-	// contentWidth - panel border(2) - panel padding(2) - prefix(2) - label(keyW) - space(1)
-	tiWidth := s.contentWidth() - keyW - 7
+	// contentWidth - panel border(2) - panel padding(2) - prefix(2) - label(keyW) - space(1) - cursor(1)
+	tiWidth := s.contentWidth() - keyW - 8
 	if tiWidth < 12 {
 		tiWidth = 12
 	}
 	for i := range s.fields {
 		if s.fields[i].kind == fieldText {
-			s.fields[i].text.Width = tiWidth
+			s.fields[i].text.SetWidth(tiWidth)
 		}
 	}
 }
@@ -504,7 +683,7 @@ func (s *formScreen) resizeOutput() {
 	if w < 20 {
 		w = 20
 	}
-	s.outputVP.Width = w
+	s.outputVP.SetWidth(w)
 }
 
 func (s *formScreen) refreshOutput() {
@@ -513,10 +692,10 @@ func (s *formScreen) refreshOutput() {
 		w = 20
 	}
 	if !s.outputReady {
-		s.outputVP = viewport.New(w, 4)
+		s.outputVP = viewport.New(viewport.WithWidth(w), viewport.WithHeight(4))
 		s.outputReady = true
 	} else {
-		s.outputVP.Width = w
+		s.outputVP.SetWidth(w)
 	}
 	s.outputVP.SetContent(s.viewportContent())
 	s.outputVP.GotoTop()
@@ -546,7 +725,7 @@ func (s *formScreen) layoutOutput(header, fields, status string) {
 	if h < 3 {
 		h = 3
 	}
-	s.outputVP.Height = h
+	s.outputVP.SetHeight(h)
 }
 
 func (s *formScreen) moveFocus(key string) tea.Cmd {

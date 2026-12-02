@@ -2,10 +2,10 @@ package openclaw
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/schema"
 	"github.com/AletheiaResearch/mnemosyne/internal/source"
@@ -13,6 +13,10 @@ import (
 
 type Source struct {
 	root string
+
+	mu           sync.Mutex
+	groupIndex   map[string][]string
+	groupIndexOK bool
 }
 
 func New(root string) *Source {
@@ -26,70 +30,113 @@ func (s *Source) Name() string {
 	return "openclaw"
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
-	files, err := source.CollectFiles(s.root, func(path string, _ os.DirEntry) bool {
+func (s *Source) sessionFiles(ctx context.Context) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return source.CollectFiles(s.root, func(path string, _ os.DirEntry) bool {
 		return filepath.Ext(path) == ".jsonl" && filepath.Base(filepath.Dir(path)) == "sessions"
 	})
+}
+
+// probeGrouping reads the first valid JSON object in path to determine its
+// grouping, mirroring parseFile's header-selection rule. Unreadable files and
+// files whose first valid JSON object is not a session header with a non-empty
+// cwd fall into the unknown grouping so Discover still accounts for them and
+// Extract surfaces any parseFile error when that grouping is extracted.
+func (s *Source) probeGrouping(path string) string {
+	cwd := source.EstimateUnknownLabel(s.Name())
+	_ = source.ReadJSONLines(path, func(_ int, raw []byte) error {
+		header, err := source.DecodeJSONObject(raw)
+		if err != nil {
+			return nil
+		}
+		if source.ExtractString(header, "type") == "session" {
+			candidate := source.ExtractString(header, "cwd")
+			if strings.TrimSpace(candidate) != "" {
+				cwd = candidate
+			}
+		}
+		return os.ErrClosed
+	})
+	return cwd
+}
+
+// buildIndex memoizes the grouping-to-files index for the lifetime of this
+// Source so that Discover and the per-grouping Extract calls share a single
+// directory walk and header probe rather than rescanning every JSONL file per
+// grouping. mnemosyne runs one extraction pass per process, so a discovery
+// snapshot taken on first use is the desired semantics.
+func (s *Source) buildIndex(ctx context.Context) (map[string][]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.groupIndexOK {
+		return s.groupIndex, nil
+	}
+
+	files, err := s.sessionFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	type aggregate struct {
-		records int
-		bytes   int64
-	}
-	grouped := make(map[string]*aggregate)
+	index := make(map[string][]string)
 	for _, path := range files {
-		cwd := source.EstimateUnknownLabel(s.Name())
-		_ = source.ReadJSONLines(path, func(line int, raw []byte) error {
-			if line != 1 {
-				return os.ErrClosed
-			}
-			var header map[string]any
-			if err := json.Unmarshal(raw, &header); err != nil {
-				return os.ErrClosed
-			}
-			candidate := source.ExtractString(header, "cwd")
-			if candidate != "" {
-				cwd = candidate
-			}
-			return os.ErrClosed
-		})
-		if grouped[cwd] == nil {
-			grouped[cwd] = &aggregate{}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		grouped[cwd].records++
-		if info, err := os.Stat(path); err == nil {
-			grouped[cwd].bytes += info.Size()
-		}
+		groupID := s.probeGrouping(path)
+		index[groupID] = append(index[groupID], path)
+	}
+	s.groupIndex = index
+	s.groupIndexOK = true
+	return s.groupIndex, nil
+}
+
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	index, err := s.buildIndex(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	groupings := make([]source.Grouping, 0, len(grouped))
-	for id, agg := range grouped {
-		label := source.DisplayLabelFromPath(id)
-		if id == source.EstimateUnknownLabel(s.Name()) {
-			label = id
+	groupings := make([]source.Grouping, 0, len(index))
+	for id, paths := range index {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var bytes int64
+		for _, path := range paths {
+			if info, err := os.Stat(path); err == nil {
+				bytes += info.Size()
+			}
+		}
+		displayLabel := id
+		if id != source.EstimateUnknownLabel(s.Name()) {
+			displayLabel = "openclaw:" + source.DisplayLabelFromPath(id)
 		}
 		groupings = append(groupings, source.Grouping{
 			ID:               id,
-			DisplayLabel:     "openclaw:" + label,
+			DisplayLabel:     displayLabel,
 			Origin:           s.Name(),
-			EstimatedRecords: agg.records,
-			EstimatedBytes:   agg.bytes,
+			EstimatedRecords: len(paths),
+			EstimatedBytes:   bytes,
 		})
 	}
 	return groupings, nil
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
-	files, err := source.CollectFiles(s.root, func(path string, _ os.DirEntry) bool {
-		return filepath.Ext(path) == ".jsonl" && filepath.Base(filepath.Dir(path)) == "sessions"
-	})
+	index, err := s.buildIndex(ctx)
 	if err != nil {
 		return err
 	}
 
-	for _, path := range files {
+	for _, path := range index[grouping.ID] {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		record, err := s.parseFile(path)
 		if err != nil {
 			source.ReportWarning(extractCtx, "openclaw skipped %s: %v", path, err)
@@ -111,14 +158,15 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractC
 	return nil
 }
 
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
-	files, err := source.CollectFiles(s.root, func(path string, _ os.DirEntry) bool {
-		return filepath.Ext(path) == ".jsonl" && filepath.Base(filepath.Dir(path)) == "sessions"
-	})
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	files, err := s.sessionFiles(ctx)
 	if err != nil {
 		return schema.Record{}, false, err
 	}
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return schema.Record{}, false, err
+		}
 		record, err := s.parseFile(path)
 		if err != nil {
 			continue

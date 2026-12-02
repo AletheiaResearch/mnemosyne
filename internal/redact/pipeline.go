@@ -3,8 +3,6 @@ package redact
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -384,15 +382,6 @@ func stringsReplaceAll(input, needle, repl string) (string, int) {
 	return strings.ReplaceAll(input, needle, repl), count
 }
 
-func CloneMap(input map[string]any) map[string]any {
-	if input == nil {
-		return nil
-	}
-	out := make(map[string]any, len(input))
-	maps.Copy(out, input)
-	return out
-}
-
 func LooksLikePathKey(key string) bool {
 	key = strings.ToLower(key)
 	for _, candidate := range []string{
@@ -414,12 +403,4 @@ func LooksLikeURLKey(key string) bool {
 func LooksLikeCommandKey(key string) bool {
 	key = strings.ToLower(key)
 	return key == "command" || key == "cmd" || strings.Contains(key, "command")
-}
-
-func MarshalFindingSummary(findings Findings) string {
-	if findings.Empty() {
-		return "no findings"
-	}
-	return fmt.Sprintf("%d emails, %d public IPs, %d token-like matches, %d entropy matches",
-		findings.EmailCount, findings.PublicIPCount, findings.TokenCount, len(findings.HighEntropy))
 }

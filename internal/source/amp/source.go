@@ -60,7 +60,10 @@ func (s *Source) Name() string {
 // any subdirectory land under that subdirectory's name. We deliberately
 // skip parsing each trace here — we only count files and stat them so
 // the survey is cheap on large export dumps.
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if s.root == "" || !source.DirExists(s.root) {
 		return nil, nil
 	}
@@ -75,6 +78,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 	}
 	grouped := make(map[string]*aggregate)
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		bucket := s.bucketFor(path)
 		if grouped[bucket] == nil {
 			grouped[bucket] = &aggregate{}
@@ -102,7 +108,10 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 // emitting at most one record per file. Parse failures and traces with
 // no usable turns are reported as warnings and skipped so a single
 // malformed download does not abort the whole grouping.
-func (s *Source) Extract(_ context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
+func (s *Source) Extract(ctx context.Context, grouping source.Grouping, extractCtx source.ExtractionContext, emit func(schema.Record) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.root == "" || !source.DirExists(s.root) {
 		return nil
 	}
@@ -111,6 +120,9 @@ func (s *Source) Extract(_ context.Context, grouping source.Grouping, extractCtx
 		return err
 	}
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if s.bucketFor(path) != grouping.ID {
 			continue
 		}
@@ -137,7 +149,10 @@ func (s *Source) Extract(_ context.Context, grouping source.Grouping, extractCtx
 // "T-<uuid>.json"): we scan filenames first and only parse files whose
 // basename matches, falling back to a full content scan when nothing
 // does so renamed or repackaged exports still resolve.
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, false, err
+	}
 	if s.root == "" || !source.DirExists(s.root) {
 		return schema.Record{}, false, nil
 	}
@@ -147,6 +162,9 @@ func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Reco
 	}
 	target := sessionID + ".json"
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return schema.Record{}, false, err
+		}
 		if filepath.Base(path) != target {
 			continue
 		}
@@ -159,6 +177,9 @@ func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Reco
 		}
 	}
 	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return schema.Record{}, false, err
+		}
 		if filepath.Base(path) == target {
 			continue // already parsed above
 		}

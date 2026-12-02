@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -55,11 +56,11 @@ func newPublishCommand(rt *runtime) *cobra.Command {
 			if _, err := os.Stat(cfg.LastAttest.FilePath); err != nil {
 				return errors.New("attested export file no longer exists")
 			}
-			if changed := attest.DetectFileChange(cfg.LastAttest.FilePath, cfg.LastAttest.FileSize, cfg.LastAttest.Timestamp); changed {
+			if changed := attest.DetectFileChangeWithHash(cfg.LastAttest.FilePath, cfg.LastAttest.FileSize, cfg.LastAttest.Timestamp, cfg.LastAttest.FileSHA256); changed {
 				return errors.New("attested export changed after attestation; re-run attest")
 			}
 
-			identity, err := publish.DetectIdentity()
+			identity, err := publish.DetectIdentity(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -123,18 +124,19 @@ func runCanonicalPublish(cmd *cobra.Command, rt *runtime, cfg config.Config, rep
 		return err
 	}
 
-	if err := publish.EnsureDatasetRepo(repoID); err != nil {
+	ctx := cmd.Context()
+	if err := publish.EnsureDatasetRepo(ctx, repoID); err != nil {
 		return err
 	}
 
 	commitMessage := "Publish Mnemosyne export " + time.Now().UTC().Format(time.RFC3339)
-	if err := publish.UploadFile(repoID, cfg.LastAttest.FilePath, filepath.Base(cfg.LastAttest.FilePath), commitMessage); err != nil {
+	if err := publish.UploadFile(ctx, repoID, cfg.LastAttest.FilePath, filepath.Base(cfg.LastAttest.FilePath), commitMessage); err != nil {
 		return err
 	}
-	if err := publish.UploadFile(repoID, manifestPath, "manifest.json", commitMessage); err != nil {
+	if err := publish.UploadFile(ctx, repoID, manifestPath, "manifest.json", commitMessage); err != nil {
 		return err
 	}
-	if err := publish.UploadFile(repoID, readmePath, "README.md", commitMessage); err != nil {
+	if err := publish.UploadFile(ctx, repoID, readmePath, "README.md", commitMessage); err != nil {
 		return err
 	}
 
@@ -218,7 +220,8 @@ func runIsolatePublish(cmd *cobra.Command, rt *runtime, cfg config.Config, repoI
 	}
 	defer os.RemoveAll(tempDir)
 
-	remoteEntries, err := fetchRemoteManifest(repoID, tempDir)
+	ctx := cmd.Context()
+	remoteEntries, err := fetchRemoteManifest(ctx, repoID, tempDir)
 	if err != nil {
 		return err
 	}
@@ -235,7 +238,7 @@ func runIsolatePublish(cmd *cobra.Command, rt *runtime, cfg config.Config, repoI
 		AttachImages:        keepImages,
 	}
 	if cfg.LastAttest != nil && cfg.VerificationRecord != nil {
-		header.Attestation = &card.ManifestAttestion{
+		header.Attestation = &card.ManifestAttestation{
 			Timestamp:         cfg.LastAttest.Timestamp,
 			FullNameScanned:   !cfg.VerificationRecord.NameScanSkipped,
 			FullNameMatches:   cfg.VerificationRecord.FullNameMatchCount,
@@ -271,21 +274,21 @@ func runIsolatePublish(cmd *cobra.Command, rt *runtime, cfg config.Config, repoI
 		}
 	}
 
-	if err := publish.EnsureDatasetRepo(repoID); err != nil {
+	if err := publish.EnsureDatasetRepo(ctx, repoID); err != nil {
 		return err
 	}
 
 	commitMessage := "Publish Mnemosyne isolate export " + time.Now().UTC().Format(time.RFC3339)
 	for _, entry := range toUpload {
 		session := uploadBySourceHash[entry.SourceHash]
-		if err := publish.UploadFile(repoID, session.StagingPath, entry.File, commitMessage); err != nil {
+		if err := publish.UploadFile(ctx, repoID, session.StagingPath, entry.File, commitMessage); err != nil {
 			return err
 		}
 	}
-	if err := publish.UploadFile(repoID, manifestPath, card.ManifestFileName, commitMessage); err != nil {
+	if err := publish.UploadFile(ctx, repoID, manifestPath, card.ManifestFileName, commitMessage); err != nil {
 		return err
 	}
-	if err := publish.UploadFile(repoID, readmePath, "README.md", commitMessage); err != nil {
+	if err := publish.UploadFile(ctx, repoID, readmePath, "README.md", commitMessage); err != nil {
 		return err
 	}
 
@@ -324,9 +327,9 @@ func hashStagingFile(path string) (string, error) {
 // fetchRemoteManifest retrieves the existing manifest.mnemosyne from the remote
 // repo (if any) and returns its session entries. Missing-manifest is treated
 // as an empty list so first-time publishes work.
-func fetchRemoteManifest(repoID, tempDir string) ([]card.ManifestEntry, error) {
+func fetchRemoteManifest(ctx context.Context, repoID, tempDir string) ([]card.ManifestEntry, error) {
 	remoteManifestPath := filepath.Join(tempDir, "remote-"+card.ManifestFileName)
-	found, err := publish.DownloadFile(repoID, card.ManifestFileName, remoteManifestPath)
+	found, err := publish.DownloadFile(ctx, repoID, card.ManifestFileName, remoteManifestPath)
 	if err != nil {
 		return nil, err
 	}

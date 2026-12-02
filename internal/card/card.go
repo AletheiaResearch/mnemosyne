@@ -30,6 +30,56 @@ type Summary struct {
 	ExportedAt     string               `json:"exported_at,omitempty"`
 }
 
+// Summarizer incrementally builds a Summary from JSONL record lines.
+type Summarizer struct {
+	summary Summary
+}
+
+// NewSummarizer returns a Summarizer with initialized breakdown maps.
+func NewSummarizer() *Summarizer {
+	return &Summarizer{
+		summary: Summary{
+			PerModel:    make(map[string]Breakdown),
+			PerGrouping: make(map[string]Breakdown),
+		},
+	}
+}
+
+// AddLine parses a single JSONL record line and folds it into the summary.
+// Blank and malformed lines are ignored.
+func (s *Summarizer) AddLine(raw []byte) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	var record schema.Record
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return
+	}
+	if s.summary.PerModel == nil {
+		s.summary.PerModel = make(map[string]Breakdown)
+	}
+	if s.summary.PerGrouping == nil {
+		s.summary.PerGrouping = make(map[string]Breakdown)
+	}
+	s.summary.RecordCount++
+	s.summary.RedactionCount += strings.Count(string(raw), redact.PlaceholderMarker)
+	s.summary.InputTokens += record.Usage.InputTokens
+	s.summary.OutputTokens += record.Usage.OutputTokens
+	update(s.summary.PerModel, record.Model, record)
+	update(s.summary.PerGrouping, record.Grouping, record)
+}
+
+// Summary returns the accumulated Summary.
+func (s *Summarizer) Summary() Summary {
+	if s.summary.PerModel == nil {
+		s.summary.PerModel = make(map[string]Breakdown)
+	}
+	if s.summary.PerGrouping == nil {
+		s.summary.PerGrouping = make(map[string]Breakdown)
+	}
+	return s.summary
+}
+
 func SummarizeFile(path string) (Summary, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -37,29 +87,13 @@ func SummarizeFile(path string) (Summary, error) {
 	}
 	defer file.Close()
 
-	summary := Summary{
-		PerModel:    make(map[string]Breakdown),
-		PerGrouping: make(map[string]Breakdown),
-	}
+	summarizer := NewSummarizer()
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), schema.MaxJSONLineBytes)
 	for scanner.Scan() {
-		raw := scanner.Bytes()
-		if len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var record schema.Record
-		if err := json.Unmarshal(raw, &record); err != nil {
-			continue
-		}
-		summary.RecordCount++
-		summary.RedactionCount += strings.Count(string(raw), redact.PlaceholderMarker)
-		summary.InputTokens += record.Usage.InputTokens
-		summary.OutputTokens += record.Usage.OutputTokens
-		update(summary.PerModel, record.Model, record)
-		update(summary.PerGrouping, record.Grouping, record)
+		summarizer.AddLine(scanner.Bytes())
 	}
-	return summary, scanner.Err()
+	return summarizer.Summary(), scanner.Err()
 }
 
 func RenderDescription(summary Summary, fileName string, license string) string {

@@ -3,7 +3,6 @@ package toolcatalog
 import (
 	"bytes"
 	"embed"
-	"fmt"
 	"sort"
 	"strings"
 )
@@ -56,6 +55,3 @@ func LoadAsReader(origin string) *bytes.Reader {
 	}
 	return bytes.NewReader(data)
 }
-
-// ErrUnknownOrigin is returned by MustLoadRaw when no catalog exists.
-var ErrUnknownOrigin = fmt.Errorf("no bundled tool catalog for origin")

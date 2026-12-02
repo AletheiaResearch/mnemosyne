@@ -12,7 +12,7 @@ import (
 
 // openTracesSchemaVersion pins the emitted schema_version. The mapping
 // targets https://www.opentraces.ai/schema/latest at this version.
-const openTracesSchemaVersion = "0.7.0"
+const openTracesSchemaVersion = "0.9.0"
 
 // openTracesNamespace seeds deterministic v5 trace IDs so re-running
 // transform over the same input yields byte-identical output. The reference
@@ -28,7 +28,7 @@ func (OpenTraces) Name() string {
 }
 
 func (OpenTraces) Description() string {
-	return "Emit records as OpenTraces v0.7.0 trace records."
+	return "Emit records as OpenTraces v0.9.0 trace records."
 }
 
 // The wire types declare only the fields mnemosyne can populate. The
@@ -272,7 +272,7 @@ func openTracesMetadata(record schema.Record) map[string]any {
 }
 
 // openTracesTurnSidecar preserves per-turn attachments and extensions,
-// which have no Step slot in OpenTraces v0.7.0. Entries are keyed by the
+// which have no Step slot in OpenTraces v0.9.0. Entries are keyed by the
 // step_index of the step the turn became, so multimodal prompts stay
 // reconstructable from the export.
 func openTracesTurnSidecar(turns []schema.Turn) map[string]any {

@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,11 +15,11 @@ type Identity struct {
 	Username string `json:"username"`
 }
 
-func DetectIdentity() (Identity, error) {
+func DetectIdentity(ctx context.Context) (Identity, error) {
 	if _, err := exec.LookPath("hf"); err != nil {
 		return Identity{}, err
 	}
-	cmd := exec.Command("hf", "auth", "whoami", "--format", "json")
+	cmd := exec.CommandContext(ctx, "hf", "auth", "whoami", "--format", "json")
 	out, err := cmd.Output()
 	if err != nil {
 		return Identity{}, err
@@ -35,20 +36,20 @@ func DetectIdentity() (Identity, error) {
 	return Identity{}, errors.New("unable to detect hugging face username")
 }
 
-func EnsureDatasetRepo(repoID string) error {
-	cmd := exec.Command("hf", "repos", "create", repoID, "--repo-type", "dataset", "--exist-ok")
+func EnsureDatasetRepo(ctx context.Context, repoID string) error {
+	cmd := exec.CommandContext(ctx, "hf", "repos", "create", repoID, "--repo-type", "dataset", "--exist-ok")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, string(out))
 	}
 	return nil
 }
 
-func UploadFile(repoID, localPath, pathInRepo, message string) error {
+func UploadFile(ctx context.Context, repoID, localPath, pathInRepo, message string) error {
 	args := []string{"upload", repoID, localPath, pathInRepo, "--repo-type", "dataset", "--quiet"}
 	if message != "" {
 		args = append(args, "--commit-message", message)
 	}
-	cmd := exec.Command("hf", args...)
+	cmd := exec.CommandContext(ctx, "hf", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, string(out))
 	}
@@ -63,7 +64,7 @@ func DatasetURL(repoID string) string {
 // localPath. Returns (true, nil) when the file was downloaded, (false, nil)
 // when the remote reports the file does not exist (treated as an empty
 // starting state), and (false, err) for transport or auth failures.
-func DownloadFile(repoID, pathInRepo, localPath string) (bool, error) {
+func DownloadFile(ctx context.Context, repoID, pathInRepo, localPath string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return false, err
 	}
@@ -79,7 +80,7 @@ func DownloadFile(repoID, pathInRepo, localPath string) (bool, error) {
 		"--local-dir", dir,
 		"--quiet",
 	}
-	cmd := exec.Command("hf", args...)
+	cmd := exec.CommandContext(ctx, "hf", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		combined := string(out)

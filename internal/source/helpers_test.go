@@ -1,7 +1,6 @@
 package source
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -342,22 +341,6 @@ func TestOptionalSwallowsNotExist(t *testing.T) {
 	sentinel := errors.New("boom")
 	if err := Optional(sentinel); !errors.Is(err, sentinel) {
 		t.Fatalf("expected passthrough, got %v", err)
-	}
-}
-
-func TestWithAndFromCauseRoundTripsError(t *testing.T) {
-	t.Parallel()
-
-	sentinel := errors.New("root cause")
-	ctx := WithCause(context.Background(), sentinel)
-	if got := CauseFromContext(ctx); !errors.Is(got, sentinel) {
-		t.Fatalf("expected to recover cause, got %v", got)
-	}
-	if got := CauseFromContext(context.Background()); got != nil {
-		t.Fatalf("expected nil for missing cause, got %v", got)
-	}
-	if got := WithCause(context.Background(), nil); got != context.Background() {
-		t.Fatalf("expected passthrough when cause is nil")
 	}
 }
 

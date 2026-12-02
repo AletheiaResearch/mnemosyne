@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
@@ -135,11 +136,11 @@ func TestDiscoverGroupsSessionsByDirectory(t *testing.T) {
 	for _, g := range groupings {
 		byID[g.ID] = g
 	}
-	if g, ok := byID["/tmp/a"]; !ok || g.EstimatedRecords != 2 {
+	if g, ok := byID["/tmp/a"]; !ok || g.EstimatedRecords != 2 || g.DisplayLabel != "opencode:a" {
 		t.Fatalf("unexpected /tmp/a grouping: %+v", g)
 	}
-	if g, ok := byID[source.EstimateUnknownLabel("opencode")]; !ok || g.EstimatedRecords != 1 {
-		t.Fatalf("expected unknown grouping with 1 record, got %+v", g)
+	if g, ok := byID[source.EstimateUnknownLabel("opencode")]; !ok || g.EstimatedRecords != 1 || g.DisplayLabel != "opencode:unknown" {
+		t.Fatalf("expected unknown grouping with 1 record and DisplayLabel=opencode:unknown, got %+v", g)
 	}
 }
 
@@ -338,5 +339,77 @@ func TestDiscoverReturnsNilWhenDatabaseMissing(t *testing.T) {
 	}
 	if len(groupings) != 0 {
 		t.Fatalf("expected no groupings, got %+v", groupings)
+	}
+}
+
+func TestExtractUnknownDirectoryAndMultiplePartsOrdering(t *testing.T) {
+	t.Parallel()
+
+	dbPath := buildOpencodeDB(t, []sessionSpec{
+		{
+			ID:          "s-unknown",
+			Directory:   "",
+			TimeCreated: "2026-04-17T10:00:00Z",
+			TimeUpdated: "2026-04-17T10:10:00Z",
+			Messages: []messageSpec{
+				{
+					ID:      "m1",
+					Role:    "assistant",
+					Created: "2026-04-17T10:00:10Z",
+					Parts: []map[string]any{
+						{"type": "text", "text": "first "},
+						{"type": "text", "text": "second"},
+						{"type": "reasoning", "text": "r1"},
+						{"type": "reasoning", "text": "r2"},
+					},
+				},
+			},
+		},
+		{
+			ID:          "s-other",
+			Directory:   "/tmp/other",
+			TimeCreated: "2026-04-17T10:00:00Z",
+			TimeUpdated: "2026-04-17T10:10:00Z",
+			Messages: []messageSpec{
+				{
+					ID:      "m2",
+					Role:    "user",
+					Created: "2026-04-17T10:00:10Z",
+					Parts:   []map[string]any{{"type": "text", "text": "other"}},
+				},
+			},
+		},
+	})
+
+	src := New(dbPath)
+	var records []schema.Record
+	err := src.Extract(t.Context(), source.Grouping{
+		ID:           source.EstimateUnknownLabel(src.Name()),
+		DisplayLabel: "opencode:unknown",
+		Origin:       src.Name(),
+	}, source.ExtractionContext{}, func(r schema.Record) error {
+		records = append(records, r)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].RecordID != "s-unknown" {
+		t.Fatalf("expected only s-unknown, got %+v", records)
+	}
+	if records[0].Turns[0].Text != "first second" {
+		t.Fatalf("part text ordering lost: %q", records[0].Turns[0].Text)
+	}
+	if records[0].Turns[0].Reasoning != "r1\nr2" {
+		t.Fatalf("part reasoning ordering lost: %q", records[0].Turns[0].Reasoning)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := src.Extract(ctx, source.Grouping{ID: "/tmp/other", DisplayLabel: "opencode:other", Origin: src.Name()}, source.ExtractionContext{}, func(schema.Record) error {
+		t.Fatalf("emit should not be called when canceled")
+		return nil
+	}); err == nil {
+		t.Fatalf("expected error on canceled context")
 	}
 }

@@ -26,7 +26,10 @@ func (s *Source) Name() string {
 	return "gemini"
 }
 
-func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
+func (s *Source) Discover(ctx context.Context) ([]source.Grouping, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !source.DirExists(s.root) {
 		return nil, nil
 	}
@@ -37,6 +40,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 	pathMap := s.pathMap()
 	groupings := make([]source.Grouping, 0)
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !entry.IsDir() || entry.Name() == "bin" {
 			continue
 		}
@@ -49,6 +55,9 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 		}
 		var bytes int64
 		for _, path := range files {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			info, err := os.Stat(path)
 			if err == nil {
 				bytes += info.Size()
@@ -72,18 +81,27 @@ func (s *Source) Discover(context.Context) ([]source.Grouping, error) {
 }
 
 func (s *Source) Extract(ctx context.Context, grouping source.Grouping, _ source.ExtractionContext, emit func(schema.Record) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	pathMap := s.pathMap()
+	dirName := grouping.ID
+	for digest, resolved := range pathMap {
+		if resolved == grouping.ID {
+			dirName = digest
+			break
+		}
+	}
+	chatsDir := filepath.Join(s.root, dirName, "chats")
+	if !source.DirExists(chatsDir) {
+		return nil
+	}
 	seen := make(map[string]struct{})
-	err := filepath.WalkDir(s.root, func(path string, entry os.DirEntry, err error) error {
+	err := filepath.WalkDir(chatsDir, func(path string, entry os.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil || entry == nil || entry.IsDir() || filepath.Ext(path) != ".json" || !strings.HasPrefix(filepath.Base(path), "session-") {
-			return nil
-		}
-		digest := filepath.Base(filepath.Dir(filepath.Dir(path)))
-		groupID := digest
-		if resolved, ok := pathMap[digest]; ok {
-			groupID = resolved
-		}
-		if groupID != grouping.ID {
 			return nil
 		}
 		record, err := s.parseFile(path, grouping.DisplayLabel)
@@ -100,9 +118,15 @@ func (s *Source) Extract(ctx context.Context, grouping source.Grouping, _ source
 	return err
 }
 
-func (s *Source) LookupSession(_ context.Context, sessionID string) (schema.Record, bool, error) {
+func (s *Source) LookupSession(ctx context.Context, sessionID string) (schema.Record, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return schema.Record{}, false, err
+	}
 	var found schema.Record
 	err := filepath.WalkDir(s.root, func(path string, entry os.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil || entry == nil || entry.IsDir() || filepath.Ext(path) != ".json" || !strings.HasPrefix(filepath.Base(path), "session-") {
 			return nil
 		}

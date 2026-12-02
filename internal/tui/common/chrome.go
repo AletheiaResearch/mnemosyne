@@ -3,7 +3,7 @@ package common
 import (
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 )
 
 // ChromeRows is the number of vertical rows consumed by Header + Footer
@@ -105,8 +105,7 @@ func Panel(title, body string, width int) string {
 	if width < 6 {
 		width = 6
 	}
-	inner := width - 2 // border columns
-	box := PanelStyle.Width(inner).Render(body)
+	box := PanelStyle.Width(width).Render(body)
 	if title == "" {
 		return box
 	}

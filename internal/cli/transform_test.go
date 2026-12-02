@@ -469,3 +469,140 @@ func TestTransformRecordsVicunaMergesSameRoleRuns(t *testing.T) {
 		t.Errorf("expected merged user content in output, got %s", out.String())
 	}
 }
+
+func TestTransformCommandAtomicOutputPreservesDestOnFailure(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	inputPath := filepath.Join(dir, "in.jsonl")
+	// Valid first record followed by malformed JSON so transform fails mid-stream.
+	badInput := `{"record_id":"rec-1","origin":"test","grouping":"demo","model":"model","turns":[{"role":"user","text":"hi"}]}` + "\n{not valid json}\n"
+	if err := os.WriteFile(inputPath, []byte(badInput), 0o644); err != nil {
+		t.Fatalf("write input: %v", err)
+	}
+
+	t.Run("does not create new destination file", func(t *testing.T) {
+		t.Parallel()
+		outDir := t.TempDir()
+		outputPath := filepath.Join(outDir, "out.jsonl")
+
+		cmd := newTransformCommand(&runtime{
+			configPath: filepath.Join(t.TempDir(), "config.json"),
+			stdout:     new(bytes.Buffer),
+			stderr:     new(bytes.Buffer),
+		})
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		cmd.SetArgs([]string{"--input", inputPath, "--output", outputPath, "--format", "canonical"})
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected transform to fail on malformed JSON")
+		}
+		if _, err := os.Stat(outputPath); !os.IsNotExist(err) {
+			t.Fatalf("expected destination file not to exist after failure, stat err=%v", err)
+		}
+		entries, err := os.ReadDir(outDir)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("expected no leftover temp files in %s, got %v", outDir, entries)
+		}
+	})
+
+	t.Run("does not overwrite existing destination file", func(t *testing.T) {
+		t.Parallel()
+		outDir := t.TempDir()
+		outputPath := filepath.Join(outDir, "out.jsonl")
+		const sentinel = "existing-good-output\n"
+		if err := os.WriteFile(outputPath, []byte(sentinel), 0o644); err != nil {
+			t.Fatalf("write sentinel: %v", err)
+		}
+
+		cmd := newTransformCommand(&runtime{
+			configPath: filepath.Join(t.TempDir(), "config.json"),
+			stdout:     new(bytes.Buffer),
+			stderr:     new(bytes.Buffer),
+		})
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		cmd.SetArgs([]string{"--input", inputPath, "--output", outputPath, "--format", "canonical"})
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected transform to fail on malformed JSON")
+		}
+		got, err := os.ReadFile(outputPath)
+		if err != nil {
+			t.Fatalf("read destination: %v", err)
+		}
+		if string(got) != sentinel {
+			t.Fatalf("destination was overwritten on failure: got %q, want %q", string(got), sentinel)
+		}
+		entries, err := os.ReadDir(outDir)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".mnemosyne-") {
+				t.Errorf("leftover temp file after failure: %s", entry.Name())
+			}
+		}
+	})
+}
+
+func TestTransformCommandOutputPermissions(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	inputPath := filepath.Join(dir, "in.jsonl")
+	rec := `{"record_id":"rec-1","origin":"test","grouping":"demo","model":"model","turns":[{"role":"user","text":"hi"}]}` + "\n"
+	if err := os.WriteFile(inputPath, []byte(rec), 0o644); err != nil {
+		t.Fatalf("write input: %v", err)
+	}
+
+	t.Run("new output file stays private at mode 0600", func(t *testing.T) {
+		t.Parallel()
+		outputPath := filepath.Join(t.TempDir(), "out.jsonl")
+		cmd := newTransformCommand(&runtime{
+			configPath: filepath.Join(t.TempDir(), "config.json"),
+			stdout:     new(bytes.Buffer),
+			stderr:     new(bytes.Buffer),
+		})
+		cmd.SetArgs([]string{"--input", inputPath, "--output", outputPath, "--format", "canonical"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("transform: %v", err)
+		}
+		info, err := os.Stat(outputPath)
+		if err != nil {
+			t.Fatalf("stat output: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("new output file mode = %04o, want 0600", got)
+		}
+	})
+
+	t.Run("overwriting existing 0640 file preserves mode 0640", func(t *testing.T) {
+		t.Parallel()
+		outputPath := filepath.Join(t.TempDir(), "out.jsonl")
+		if err := os.WriteFile(outputPath, []byte("old\n"), 0o640); err != nil {
+			t.Fatalf("write existing: %v", err)
+		}
+		if err := os.Chmod(outputPath, 0o640); err != nil {
+			t.Fatalf("chmod existing: %v", err)
+		}
+		cmd := newTransformCommand(&runtime{
+			configPath: filepath.Join(t.TempDir(), "config.json"),
+			stdout:     new(bytes.Buffer),
+			stderr:     new(bytes.Buffer),
+		})
+		cmd.SetArgs([]string{"--input", inputPath, "--output", outputPath, "--format", "canonical"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("transform: %v", err)
+		}
+		info, err := os.Stat(outputPath)
+		if err != nil {
+			t.Fatalf("stat output: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o640 {
+			t.Fatalf("overwritten output file mode = %04o, want 0640", got)
+		}
+	})
+}

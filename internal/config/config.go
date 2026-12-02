@@ -114,6 +114,7 @@ type LastAttest struct {
 	FullNameMatches   int    `json:"full_name_matches,omitempty"`
 	ManualSampleCount int    `json:"manual_sample_count,omitempty"`
 	FileSize          int64  `json:"file_size,omitempty"`
+	FileSHA256        string `json:"file_sha256,omitempty"`
 }
 
 func Default() Config {

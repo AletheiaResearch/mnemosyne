@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -308,5 +309,48 @@ func TestDiscoverReturnsNilWhenRootMissing(t *testing.T) {
 	}
 	if len(groupings) != 0 {
 		t.Fatalf("expected no groupings, got %+v", groupings)
+	}
+}
+
+func TestExtractScopedToTargetDigestAndHonorsCancel(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeGeminiSession(t, filepath.Join(root, "digest-keep", "chats", "session-1.json"), map[string]any{
+		"sessionId": "keep",
+		"messages":  []any{map[string]any{"type": "user", "content": "hi"}},
+	})
+	writeGeminiSession(t, filepath.Join(root, "digest-other", "chats", "session-2.json"), map[string]any{
+		"sessionId": "other",
+		"messages":  []any{map[string]any{"type": "user", "content": "bye"}},
+	})
+
+	src := New(root)
+	var got []string
+	if err := src.Extract(t.Context(), source.Grouping{ID: "digest-keep", DisplayLabel: "gemini:digest-k", Origin: src.Name()}, source.ExtractionContext{}, func(r schema.Record) error {
+		got = append(got, r.RecordID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "keep" {
+		t.Fatalf("expected only keep, got %v", got)
+	}
+
+	// Missing grouping returns nil gracefully.
+	if err := src.Extract(t.Context(), source.Grouping{ID: "nonexistent", DisplayLabel: "gemini:nonexist", Origin: src.Name()}, source.ExtractionContext{}, func(schema.Record) error {
+		t.Fatalf("unexpected emit for missing grouping")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := src.Extract(ctx, source.Grouping{ID: "digest-keep", DisplayLabel: "gemini:digest-k", Origin: src.Name()}, source.ExtractionContext{}, func(schema.Record) error {
+		t.Fatalf("unexpected emit when canceled")
+		return nil
+	}); err == nil {
+		t.Fatalf("expected error on canceled context")
 	}
 }

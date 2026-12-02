@@ -1,7 +1,6 @@
 package attest
 
 import (
-	"os"
 	"time"
 
 	"github.com/AletheiaResearch/mnemosyne/internal/config"
@@ -12,16 +11,11 @@ func BuildRecords(path, fullName string, skipName bool, identity, entity, manual
 		return Report{}, nil, nil, nil, err
 	}
 
-	report, err := ScanFile(path, fullName, skipName)
+	report, fileSize, fileSHA256, err := scanFileWithDigest(path, fullName, skipName)
 	if err != nil {
 		return Report{}, nil, nil, nil, err
 	}
 	report.ManualSampleCount = ParseManualSampleCount(manual)
-
-	info, err := os.Stat(path)
-	if err != nil {
-		return Report{}, nil, nil, nil, err
-	}
 
 	statements := &config.ReviewerStatements{
 		IdentityScan:    identity,
@@ -42,7 +36,8 @@ func BuildRecords(path, fullName string, skipName bool, identity, entity, manual
 		NameScanSkipped:   skipName,
 		FullNameMatches:   report.NameScan.Count,
 		ManualSampleCount: report.ManualSampleCount,
-		FileSize:          info.Size(),
+		FileSize:          fileSize,
+		FileSHA256:        fileSHA256,
 	}
 	return report, statements, verification, lastAttest, nil
 }

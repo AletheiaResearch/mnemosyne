@@ -25,21 +25,21 @@ const ManifestMnemosyneVersion = "v1"
 // entries) whenever the question is about the dataset rather than this
 // specific publish event.
 type ManifestHeader struct {
-	Kind                string             `json:"kind"`
-	Version             string             `json:"version"`
-	Tool                string             `json:"tool,omitempty"`
-	ExportedAt          string             `json:"exported_at,omitempty"`
-	PipelineFingerprint string             `json:"pipeline_fingerprint,omitempty"`
-	ConfigFingerprint   string             `json:"config_fingerprint,omitempty"`
-	SessionCount        int                `json:"session_count"`
-	RecordCount         int                `json:"record_count,omitempty"`
-	AttachImages        bool               `json:"attach_images"`
-	Attestation         *ManifestAttestion `json:"attestation,omitempty"`
+	Kind                string               `json:"kind"`
+	Version             string               `json:"version"`
+	Tool                string               `json:"tool,omitempty"`
+	ExportedAt          string               `json:"exported_at,omitempty"`
+	PipelineFingerprint string               `json:"pipeline_fingerprint,omitempty"`
+	ConfigFingerprint   string               `json:"config_fingerprint,omitempty"`
+	SessionCount        int                  `json:"session_count"`
+	RecordCount         int                  `json:"record_count,omitempty"`
+	AttachImages        bool                 `json:"attach_images"`
+	Attestation         *ManifestAttestation `json:"attestation,omitempty"`
 }
 
-// ManifestAttestion mirrors the subset of the canonical attestation record we
+// ManifestAttestation mirrors the subset of the canonical attestation record we
 // want downstream consumers to see alongside the per-session entries.
-type ManifestAttestion struct {
+type ManifestAttestation struct {
 	Timestamp          string `json:"timestamp,omitempty"`
 	FullNameScanned    bool   `json:"full_name_scanned"`
 	FullNameMatches    int    `json:"full_name_matches"`
